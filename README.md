@@ -1,6 +1,47 @@
 # Kill-Tube
 
-> Fork of [MeTube](https://github.com/alexta69/metube) with a `<creator>/<video ID>` library layout, sidecar metadata and manual upload of files and folders. See [Sidecar metadata](#sidecar-metadata) and [Manual upload](#manual-upload).
+> [!WARNING]
+> **AI slop, per uso personale.** Il codice di questo fork l'ha scritto quasi tutto un modello di
+> intelligenza artificiale, seguendo le mie indicazioni. È fatto per il mio server e non ha
+> garanzie: niente supporto, niente roadmap, può cambiare o sparire. Non è il progetto originale:
+> per problemi di MeTube vai su [alexta69/metube](https://github.com/alexta69/metube), non qui.
+> Se lo usi, fallo a tuo rischio.
+
+Fork di [MeTube](https://github.com/alexta69/metube). Le modifiche servono **solo ad avere il
+supporto per i tag lato server**: i tag di ogni video stanno in un file sul server, accanto al
+video, e si leggono e si modificano sia dalla pagina web sia da altre app (per esempio un client
+mobile) tramite un'API.
+
+## Cosa cambia rispetto a MeTube
+
+Tutto è al servizio dei tag:
+
+- **Tag in un sidecar.** Ogni video ha accanto `Creatore/ID.tags.json` con la lista dei tag. Il
+  file è la fonte di verità: si può modificare anche a mano o da un'altra app.
+- **API dei tag** per le app: `GET /tags`, `POST /tags`, `GET /tags/index`, più l'evento
+  Socket.IO `tags_updated`. Dettagli nella sezione [Tags](#tags).
+- **Tag dalla pagina web.** Nella lista Completed: un bottone per modificare i tag di ogni
+  video, e **Edit tags** nella barra per aggiungere, togliere o sostituire i tag di tutti i
+  video selezionati. La freccia accanto al download apre il video in una nuova scheda.
+- **Cartelle `Creatore/ID video`** come schema predefinito, così ogni video (e i suoi sidecar)
+  ha un posto fisso e prevedibile, che le app possono ritrovare.
+- **Sidecar di metadati** (`ID.info.json`, miniatura) scritti accanto a ogni download, vedi
+  [Sidecar metadata](#sidecar-metadata).
+- **Caricamento manuale** di file e cartelle: un file `Creatore.ID.ext` finisce da solo in
+  `Creatore/ID.ext`, vedi [Manual upload](#manual-upload).
+
+Non c'è un'immagine Docker pubblicata: si costruisce dal sorgente, sul branch `kill-tube`.
+
+```bash
+git clone -b kill-tube https://github.com/Kasull-454/Kill-Tube.git
+cd Kill-Tube
+podman build -t kill-tube .
+podman run -d -p 8081:8081 -v /percorso/download:/downloads:Z kill-tube
+```
+
+Il resto di questo file è la documentazione di MeTube, con le sezioni sopra aggiunte.
+
+---
 
 ![Build Status](https://github.com/alexta69/metube/actions/workflows/main.yml/badge.svg)
 ![Docker Pulls](https://img.shields.io/docker/pulls/alexta69/metube.svg)
