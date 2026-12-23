@@ -568,6 +568,49 @@
                     }
                   </div>
                 </div>
+                @if (uploadEnabled()) {
+                <div class="col-12">
+                  <div class="action-group-label help-title" ngbPopover="Upload videos and their sidecars (.info.json, thumbnails, subtitles) to the server. Files named &quot;creator.ID.ext&quot; are moved to &quot;creator/ID.ext&quot; automatically; other files keep their folder." triggers="click" autoClose="outside" container="body">Upload to library</div>
+                  <input type="file" id="media-upload" class="d-none" multiple
+                    (change)="onMediaFilesSelect($event)" [disabled]="fileUploadInProgress">
+                  <input type="file" id="media-folder-upload" class="d-none" webkitdirectory multiple
+                    (change)="onMediaFilesSelect($event)" [disabled]="fileUploadInProgress">
+                  <div class="row g-2 align-items-center">
+                    <div class="col-6 col-md-4">
+                      <label class="btn btn-secondary w-100 mb-0" [class.disabled]="fileUploadInProgress" for="media-upload">
+                        <fa-icon [icon]="faPhotoFilm" class="me-2" />Upload Files
+                      </label>
+                    </div>
+                    <div class="col-6 col-md-4">
+                      <label class="btn btn-secondary w-100 mb-0" [class.disabled]="fileUploadInProgress" for="media-folder-upload">
+                        <fa-icon [icon]="faFolderOpen" class="me-2" />Upload Folder
+                      </label>
+                    </div>
+                    <div class="col-12 col-md-4">
+                      <div class="form-check form-switch mb-0">
+                        <input class="form-check-input" type="checkbox" role="switch" id="upload-overwrite"
+                          name="uploadOverwrite" [(ngModel)]="fileUploadOverwrite" [disabled]="fileUploadInProgress">
+                        <label class="form-check-label" for="upload-overwrite">Overwrite existing files</label>
+                      </div>
+                    </div>
+                  </div>
+                  @if (fileUploadInProgress) {
+                    <div class="progress mt-2" role="progressbar" [attr.aria-valuenow]="fileUploadProgress" aria-valuemin="0" aria-valuemax="100">
+                      <div class="progress-bar progress-bar-striped progress-bar-animated" [style.width.%]="fileUploadProgress">{{ fileUploadProgress }}%</div>
+                    </div>
+                  }
+                  @if (!fileUploadInProgress && lastUploadResults.length) {
+                    <ul class="upload-results list-unstyled small mt-2 mb-0">
+                      @for (r of lastUploadResults; track r.source) {
+                        <li [class.text-danger]="r.status === 'error'" [class.text-warning]="r.status === 'exists'">
+                          {{ r.source }} → {{ r.destination ?? '—' }}
+                          @if (r.status !== 'ok') { <span>({{ r.msg }})</span> }
+                        </li>
+                      }
+                    </ul>
+                  }
+                </div>
+                }
                 <div class="col-md-8">
                   <div class="action-group-label">Bulk Actions</div>
                   <div class="row g-2">

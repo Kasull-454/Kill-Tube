@@ -22,7 +22,9 @@ from watchfiles import awatch
 
 import bg_tasks
 import format_catalog
-from ytdl import DownloadQueueNotifier, DownloadQueue, Download
+from ytdl import DownloadQueueNotifier, DownloadQueue, Download, SIDECAR_OPTION_KEYS
+import uploads
+import tags as tags_mod
 from download_options import DownloadOptions
 from subscriptions import SubscriptionManager, SubscriptionNotifier, SubscriptionInfo, browse_playlist, coerce_optional_bool
 from yt_dlp.version import __version__ as yt_dlp_version
@@ -84,10 +86,18 @@ class Config:
         'URL_PREFIX': '',
         'PUBLIC_HOST_URL': 'download/',
         'PUBLIC_HOST_AUDIO_URL': 'audio_download/',
-        'OUTPUT_TEMPLATE': '%(title)s.%(ext)s',
-        'OUTPUT_TEMPLATE_CHAPTER': '%(title)s - %(section_number)02d - %(section_title)s.%(ext)s',
-        'OUTPUT_TEMPLATE_PLAYLIST': '%(playlist_title)s/%(title)s.%(ext)s',
-        'OUTPUT_TEMPLATE_CHANNEL': '%(channel)s/%(title)s.%(ext)s',
+        # Library layout: <content creator>/<video ID>.<ext>, the same for single
+        # videos, playlist items and channel items, so a video always lands in
+        # one predictable place (and its sidecars beside it).
+        'OUTPUT_TEMPLATE': '%(uploader,channel,uploader_id|Unknown)s/%(id)s.%(ext)s',
+        'OUTPUT_TEMPLATE_CHAPTER': '%(uploader,channel,uploader_id|Unknown)s/%(id)s - %(section_number)02d - %(section_title)s.%(ext)s',
+        'OUTPUT_TEMPLATE_PLAYLIST': '%(uploader,channel,uploader_id|Unknown)s/%(id)s.%(ext)s',
+        'OUTPUT_TEMPLATE_CHANNEL': '%(uploader,channel,uploader_id|Unknown)s/%(id)s.%(ext)s',
+        # Sidecar files written next to each download: any of infojson,
+        # thumbnail, description, comments (comma separated; empty disables).
+        'SIDECAR_METADATA': 'infojson,thumbnail',
+        'UPLOAD_ENABLED': 'true',
+        'UPLOAD_MAX_SIZE_MB': '0',
         'DEFAULT_OPTION_PLAYLIST_ITEM_LIMIT' : '0',
         'SUBSCRIPTION_DEFAULT_CHECK_INTERVAL': '60',
         'SUBSCRIPTION_SCAN_PLAYLIST_END': '50',
@@ -114,7 +124,7 @@ class Config:
         'YTDL_NIGHTLY_UPDATE_TIME': '',
     }
 
-    _BOOLEAN = ('DOWNLOAD_DIRS_INDEXABLE', 'CUSTOM_DIRS', 'CREATE_CUSTOM_DIRS', 'HTTPS', 'ENABLE_ACCESSLOG', 'ALLOW_YTDL_OPTIONS_OVERRIDES', 'ALLOW_PRIVATE_ADDRESSES')
+    _BOOLEAN = ('DOWNLOAD_DIRS_INDEXABLE', 'CUSTOM_DIRS', 'CREATE_CUSTOM_DIRS', 'HTTPS', 'ENABLE_ACCESSLOG', 'ALLOW_YTDL_OPTIONS_OVERRIDES', 'ALLOW_PRIVATE_ADDRESSES', 'UPLOAD_ENABLED')
 
     def __init__(self):
         for k, v in self._DEFAULTS.items():
@@ -246,6 +256,17 @@ class Config:
         self._validate_int('SUBSCRIPTION_DEFAULT_CHECK_INTERVAL', minimum=1)
         self._validate_int('SUBSCRIPTION_SCAN_PLAYLIST_END', minimum=1)
         self._validate_int('SUBSCRIPTION_MAX_SEEN_IDS', minimum=1)
+        self._validate_int('UPLOAD_MAX_SIZE_MB', minimum=0)
+
+        self.SIDECAR_METADATA = [
+            s.strip().lower() for s in self.SIDECAR_METADATA.split(',') if s.strip()
+        ]
+        unknown = [s for s in self.SIDECAR_METADATA if s not in SIDECAR_OPTION_KEYS]
+        if unknown:
+            log.error(
+                'Environment variable "SIDECAR_METADATA" has unknown entries %s; '
+                'valid ones are %s', unknown, ', '.join(SIDECAR_OPTION_KEYS))
+            sys.exit(1)
 
         self._runtime_overrides = {}
 
@@ -297,6 +318,7 @@ class Config:
         'SUBSCRIPTION_DEFAULT_CHECK_INTERVAL',
         'ALLOW_YTDL_OPTIONS_OVERRIDES',
         'DELETE_FILE_ON_TRASHCAN',
+        'UPLOAD_ENABLED',
     )
 
     def frontend_safe(self) -> dict:
@@ -793,6 +815,9 @@ class Notifier(DownloadQueueNotifier):
     async def cleared(self, id):
         log.info(f"Notifier: Download cleared - {id}")
         await sio.emit('cleared', serializer.encode(id))
+
+    async def tags_updated(self, items):
+        await sio.emit('tags_updated', serializer.encode(items))
 
 dqueue = DownloadQueue(config, Notifier())
 
@@ -1363,6 +1388,129 @@ async def upload_cookies(request):
     log.info(f'Cookies file uploaded ({size} bytes)')
     return web.Response(text=serializer.encode({'status': 'ok', 'msg': f'Cookies uploaded ({size} bytes)'}))
 
+@routes.post(config.URL_PREFIX + 'upload')
+async def upload_files(request):
+    """Manual upload of files/folders, sorted into <creator>/<ID>.<ext>."""
+    if not config.UPLOAD_ENABLED:
+        return web.Response(status=403, text=serializer.encode({'status': 'error', 'msg': 'Uploads are disabled'}))
+    try:
+        reader = await request.multipart()
+    except (AssertionError, ValueError, KeyError):
+        return web.Response(status=400, text=serializer.encode({'status': 'error', 'msg': 'Expected a multipart/form-data upload'}))
+    results = await uploads.handle_upload(
+        reader, config.DOWNLOAD_DIR,
+        state_dir=config.STATE_DIR,
+        max_size=config.UPLOAD_MAX_SIZE_MB * 1024 * 1024,
+    )
+    if not results:
+        return web.Response(status=400, text=serializer.encode({'status': 'error', 'msg': 'No files provided'}))
+    saved = sum(1 for r in results if r.get('status') == 'ok')
+    wanted = sum(1 for r in results if r.get('status') != 'skipped')
+    status = 'ok' if saved == wanted else 'partial'
+    return web.Response(text=serializer.encode({'status': status, 'saved': saved, 'results': results}))
+
+def _json_response(payload, status=200):
+    return web.Response(status=status, text=serializer.encode(payload), content_type='application/json')
+
+
+def _library_roots():
+    roots = {'video': config.DOWNLOAD_DIR}
+    if config.AUDIO_DOWNLOAD_DIR != config.DOWNLOAD_DIR:
+        roots['audio'] = config.AUDIO_DOWNLOAD_DIR
+    return roots
+
+
+def _library_file(path, root='video'):
+    """Absolute path of a library file given relative to DOWNLOAD_DIR (or the
+    audio dir), refusing anything outside it or inside the state dir."""
+    base = _library_roots().get(root or 'video')
+    if base is None or not isinstance(path, str) or not path.strip():
+        raise tags_mod.TagError('a "path" relative to the download directory is required')
+    try:
+        full = uploads.resolve_target(base, path.strip().lstrip('/'), forbidden_dir=config.STATE_DIR)
+    except uploads.UploadPathError as exc:
+        raise tags_mod.TagError(str(exc)) from None
+    if _is_within_state_dir(full) or not os.path.isfile(full):
+        raise tags_mod.TagError(f'file "{path}" not found')
+    return full
+
+
+@routes.get(config.URL_PREFIX + 'tags')
+async def get_tags(request):
+    """Tags of done downloads (?id=<url>, repeatable) or of library files
+    (?path=<relative path>[&root=video|audio], repeatable)."""
+    ids = request.query.getall('id', [])
+    paths = request.query.getall('path', [])
+    root = request.query.get('root', 'video')
+    if not ids and not paths:
+        return _json_response({'status': 'error', 'msg': 'pass id= or path='}, 400)
+    items = dqueue.get_tags(ids)
+    for path in paths:
+        try:
+            full = _library_file(path, root)
+        except tags_mod.TagError as exc:
+            items.append({'path': path, 'status': 'error', 'msg': str(exc)})
+            continue
+        items.append({'path': path, 'status': 'ok', 'tags': tags_mod.read_tags(full)})
+    return _json_response({'status': 'ok', 'items': items})
+
+
+@routes.post(config.URL_PREFIX + 'tags')
+async def post_tags(request):
+    """Change tags: {"ids": [...], "paths": [...], "root": "video",
+    "tags": [...], "mode": "set" | "add" | "remove"}."""
+    try:
+        post = await request.json()
+    except ValueError:
+        return _json_response({'status': 'error', 'msg': 'invalid JSON body'}, 400)
+    if not isinstance(post, dict):
+        return _json_response({'status': 'error', 'msg': 'expected a JSON object'}, 400)
+    ids = post.get('ids') or []
+    paths = post.get('paths') or []
+    mode = post.get('mode', 'set')
+    if not isinstance(ids, list) or not isinstance(paths, list) or not all(isinstance(x, str) for x in ids + paths):
+        return _json_response({'status': 'error', 'msg': '"ids" and "paths" must be lists of strings'}, 400)
+    if not ids and not paths:
+        return _json_response({'status': 'error', 'msg': 'nothing to tag: pass "ids" or "paths"'}, 400)
+    if mode not in tags_mod.MODES:
+        return _json_response({'status': 'error', 'msg': f'"mode" must be one of {", ".join(tags_mod.MODES)}'}, 400)
+    try:
+        new_tags = tags_mod.normalize_tags(post.get('tags'))
+    except tags_mod.TagError as exc:
+        return _json_response({'status': 'error', 'msg': str(exc)}, 400)
+
+    results = await dqueue.set_tags(ids, new_tags, mode)
+    for path in paths:
+        try:
+            full = _library_file(path, post.get('root', 'video'))
+            updated = tags_mod.apply_mode(tags_mod.read_tags(full), new_tags, mode)
+            tags_mod.write_tags(full, updated)
+        except tags_mod.TagError as exc:
+            results.append({'path': path, 'status': 'error', 'msg': str(exc)})
+            continue
+        except OSError as exc:
+            results.append({'path': path, 'status': 'error', 'msg': f'could not write tags: {exc.strerror or exc}'})
+            continue
+        results.append({'path': path, 'status': 'ok', 'tags': updated})
+    ok = all(r.get('status') == 'ok' for r in results)
+    return _json_response({'status': 'ok' if ok else 'partial', 'results': results})
+
+
+@routes.get(config.URL_PREFIX + 'tags/index')
+async def tags_index(request):
+    """Every tagged file in the library and a count per tag."""
+    roots = _library_roots()
+    files = await asyncio.get_running_loop().run_in_executor(
+        None, lambda: tags_mod.index(list(roots.values()), exclude_dirs=(config.STATE_DIR,)))
+    names = {v: k for k, v in roots.items()}
+    counts = {}
+    for f in files:
+        f['root'] = names.get(f['root'], 'video')
+        for t in f['tags']:
+            counts[t] = counts.get(t, 0) + 1
+    return _json_response({'status': 'ok', 'tags': dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].casefold()))), 'files': files})
+
+
 @routes.post(config.URL_PREFIX + 'delete-cookies')
 async def delete_cookies(request):
     has_uploaded_cookies = os.path.exists(COOKIES_PATH)
@@ -1564,6 +1712,8 @@ app.router.add_route('OPTIONS', config.URL_PREFIX + 'subscriptions/delete', add_
 app.router.add_route('OPTIONS', config.URL_PREFIX + 'subscriptions/check', add_cors)
 app.router.add_route('OPTIONS', config.URL_PREFIX + 'upload-cookies', add_cors)
 app.router.add_route('OPTIONS', config.URL_PREFIX + 'delete-cookies', add_cors)
+app.router.add_route('OPTIONS', config.URL_PREFIX + 'upload', add_cors)
+app.router.add_route('OPTIONS', config.URL_PREFIX + 'tags', add_cors)
 
 async def on_prepare(request, response):
     origin = request.headers.get('Origin')

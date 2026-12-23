@@ -1,4 +1,6 @@
-# MeTube
+# Kill-Tube
+
+> Fork of [MeTube](https://github.com/alexta69/metube) with a `<creator>/<video ID>` library layout, sidecar metadata and manual upload of files and folders. See [Sidecar metadata](#sidecar-metadata) and [Manual upload](#manual-upload).
 
 ![Build Status](https://github.com/alexta69/metube/actions/workflows/main.yml/badge.svg)
 ![Docker Pulls](https://img.shields.io/docker/pulls/alexta69/metube.svg)
@@ -82,10 +84,52 @@ Templates use [yt-dlp's output template syntax](https://github.com/yt-dlp/yt-dlp
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `OUTPUT_TEMPLATE` | `%(title)s.%(ext)s` | Filename for downloads. |
-| `OUTPUT_TEMPLATE_PLAYLIST` | `%(playlist_title)s/%(title)s.%(ext)s` | Filename for items added from a playlist. Empty means `OUTPUT_TEMPLATE`. |
-| `OUTPUT_TEMPLATE_CHANNEL` | `%(channel)s/%(title)s.%(ext)s` | Filename for items added from a channel. Empty means `OUTPUT_TEMPLATE`. |
-| `OUTPUT_TEMPLATE_CHAPTER` | `%(title)s - %(section_number)02d - %(section_title)s.%(ext)s` | Default filename for each chapter when **Split by chapters** is on. |
+| `OUTPUT_TEMPLATE` | `%(uploader,channel,uploader_id\|Unknown)s/%(id)s.%(ext)s` | Filename for downloads: `<creator>/<video ID>.<ext>`. |
+| `OUTPUT_TEMPLATE_PLAYLIST` | `%(uploader,channel,uploader_id\|Unknown)s/%(id)s.%(ext)s` | Filename for items added from a playlist. Empty means `OUTPUT_TEMPLATE`. |
+| `OUTPUT_TEMPLATE_CHANNEL` | `%(uploader,channel,uploader_id\|Unknown)s/%(id)s.%(ext)s` | Filename for items added from a channel. Empty means `OUTPUT_TEMPLATE`. |
+| `OUTPUT_TEMPLATE_CHAPTER` | `%(uploader,channel,uploader_id\|Unknown)s/%(id)s - %(section_number)02d - %(section_title)s.%(ext)s` | Default filename for each chapter when **Split by chapters** is on. |
+
+### Sidecar metadata
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `SIDECAR_METADATA` | `infojson,thumbnail` | Files written next to every video, sharing its name: any of `infojson` (`<ID>.info.json`), `thumbnail` (`<ID>.webp`/`.jpg`), `description` (`<ID>.description`), `comments` (stored in the `.info.json`). Empty disables. A value set for the same yt-dlp option in `YTDL_OPTIONS` wins. Deleting a download's file also deletes its sidecars. |
+
+### Manual upload
+
+The **Upload to library** tool (under Advanced options) sends files or a whole folder to `DOWNLOAD_DIR`:
+
+* `<creator>.<ID>.<ext>` → `<creator>/<ID>.<ext>`, wherever the file sat in the uploaded folder. This includes sidecars, e.g. `Creator.dQw4w9WgXcQ.info.json` or `Creator.dQw4w9WgXcQ.en.vtt`.
+* A file already in the `<creator>/<ID>.<ext>` layout keeps its creator folder.
+* Anything else keeps its relative path. Existing files are not overwritten unless **Overwrite existing files** is on.
+
+The same is available as `POST /upload` (multipart: optional `overwrite=true`, then for each file an optional `path` field with its relative path followed by the `files` field).
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `UPLOAD_ENABLED` | `true` | Show the upload tool and accept `POST /upload`. |
+| `UPLOAD_MAX_SIZE_MB` | `0` | Largest accepted file in MiB; `0` means no limit. A reverse proxy in front of MeTube usually has its own body-size limit (nginx: `client_max_body_size`). |
+
+### Tags
+
+Every finished item in **Completed** has a tag button (edit that item's tags) and the toolbar's **Edit tags** adds, removes or replaces tags on all selected items. The arrow next to the download button opens the video itself in a new tab; the source page link is in the tag editor.
+
+Tags live in a sidecar next to the video, `<creator>/<ID>.tags.json`:
+
+```json
+{"version": 1, "tags": ["music", "to watch"], "updated": "2026-12-23T10:00:00+00:00"}
+```
+
+The file is the source of truth, so other apps and scripts can read and edit it directly, or use the API:
+
+| Request | What it does |
+| :--- | :--- |
+| `GET /tags?id=<url>` | Tags of a download in the history (repeat `id` for several). |
+| `GET /tags?path=<relative path>[&root=video\|audio]` | Tags of any library file, e.g. `path=Creator/ID.mp4` (repeat `path` for several). |
+| `POST /tags` `{"ids": [...], "paths": [...], "tags": [...], "mode": "set"\|"add"\|"remove"}` | Change tags; `set` replaces, `add`/`remove` merge. An empty `set` deletes the sidecar. |
+| `GET /tags/index` | Every tagged file in the library, plus a count per tag. |
+
+Changes made through the API are pushed to open browsers as the Socket.IO event `tags_updated` (`[{"id", "tags"}]`). The sidecar is deleted together with the video, and uploads sort `Creator.ID.tags.json` like any other sidecar.
 
 ### yt-dlp
 

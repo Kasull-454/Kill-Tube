@@ -12,6 +12,7 @@
     <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasFailedDone" (click)="clearFailedDownloads()"><fa-icon [icon]="faTimesCircle" />&nbsp; Clear failed</button>
     <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasFailedDone" (click)="retryFailedDownloads()"><fa-icon [icon]="faRedoAlt" />&nbsp; Retry failed</button>
     <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="selectedCount === 0" (click)="downloadSelectedFiles()"><fa-icon [icon]="faDownload" />&nbsp; Download Selected</button>
+    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="selectedCount === 0" (click)="editSelectedTags()"><fa-icon [icon]="faTags" />&nbsp; Edit tags</button>
   </div>
   <div class="overflow-auto">
     <table class="table">
@@ -27,6 +28,7 @@
           <th scope="col">Duration</th>
           <th scope="col">File Size</th>
           <th scope="col">Downloaded</th>
+          <th scope="col">Tags</th>
           <th scope="col" style="width: 8rem;"></th>
         </tr>
       </thead>
@@ -111,6 +113,21 @@
                 <span>{{ entry[1].timestamp / 1000000 | date:'yyyy-MM-dd HH:mm' }}</span>
               }
             </td>
+            <td class="tags-cell">
+              @if (entry[1].status === 'finished' && entry[1].filename) {
+                <div class="d-flex align-items-center gap-1">
+                  <button type="button" class="btn btn-link p-0 flex-shrink-0" (click)="editTags(entry[0], entry[1])"
+                    [attr.aria-label]="'Edit tags of ' + entry[1].title" ngbTooltip="Edit tags">
+                    <fa-icon [icon]="faTag" />
+                  </button>
+                  <div class="d-flex flex-wrap gap-1">
+                    @for (tag of entry[1].tags ?? []; track tag) {
+                      <span class="badge rounded-pill text-bg-secondary">{{ tag }}</span>
+                    }
+                  </div>
+                </div>
+              }
+            </td>
             <td>
               <div class="d-flex justify-content-end">
                 @if (entry[1].status === 'error') {
@@ -122,7 +139,11 @@
                 @if (entry[1].filename && canShareDownloads()) {
                   <button type="button" class="btn btn-link" [attr.aria-label]="'Share result file for ' + entry[1].title" (click)="shareDownload(entry[1])"><fa-icon [icon]="faShareNodes" /></button>
                 }
-                <a href="{{entry[1].url}}" target="_blank" class="btn btn-link" [attr.aria-label]="'Open source URL for ' + entry[1].title"><fa-icon [icon]="faExternalLinkAlt" /></a>
+                @if (entry[1].filename) {
+                  <a href="{{buildDownloadLink(entry[1])}}" target="_blank" rel="noopener" class="btn btn-link" ngbTooltip="Open the video in a new tab" [attr.aria-label]="'Open ' + entry[1].title + ' in a new tab'"><fa-icon [icon]="faExternalLinkAlt" /></a>
+                } @else {
+                  <a href="{{entry[1].url}}" target="_blank" rel="noopener" class="btn btn-link" ngbTooltip="Open source page" [attr.aria-label]="'Open source URL for ' + entry[1].title"><fa-icon [icon]="faExternalLinkAlt" /></a>
+                }
                 <button type="button" class="btn btn-link" [attr.aria-label]="'Delete completed item ' + entry[1].title" (click)="delDownload(entry[0])"><fa-icon [icon]="faTrashAlt" /></button>
               </div>
             </td>
@@ -147,6 +168,7 @@
             <span>{{ chapterFile.size | fileSize }}</span>
             }
           </td>
+          <td></td>
           <td></td>
           <td>
             <div class="d-flex">

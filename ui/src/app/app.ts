@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpEventType } from '@angular/common/http';
 import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, ElementRef, afterNextRender, viewChild, viewChildren, inject, OnDestroy, OnInit } from '@angular/core';
 import { Observable, OperatorFunction, Subject, Subscription, from, map, merge, debounceTime, distinctUntilChanged, filter, finalize, mergeMap, tap } from 'rxjs';
 import { FormsModule } from '@angular/forms';
@@ -7,10 +7,10 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FontAwesomeModule } from '@fortawesome/angular-fontawesome';
 import { NgbModal, NgbModule, NgbTypeahead } from '@ng-bootstrap/ng-bootstrap';
 import { NgSelectModule } from '@ng-select/ng-select';
-import { faTrashAlt, faCheckCircle, faTimesCircle, faCheck, faDownload, faFileImport, faFileExport, faCopy, faClock, faTachometerAlt, faChevronRight, faChevronDown, faUpload } from '@fortawesome/free-solid-svg-icons';
+import { faTrashAlt, faCheckCircle, faTimesCircle, faCheck, faDownload, faFileImport, faFileExport, faCopy, faClock, faTachometerAlt, faChevronRight, faChevronDown, faUpload, faFolderOpen, faPhotoFilm } from '@fortawesome/free-solid-svg-icons';
 import { faGithub } from '@fortawesome/free-brands-svg-icons';
 import { CookieService } from 'ngx-cookie-service';
-import { ADD_REQUEST_CONCURRENCY, AddDownloadPayload, DownloadsService } from './services/downloads.service';
+import { ADD_REQUEST_CONCURRENCY, AddDownloadPayload, DownloadsService, UploadResult } from './services/downloads.service';
 import { MeTubeSocket } from './services/metube-socket.service';
 import { SubscriptionsService } from './services/subscriptions.service';
 import { ToastService } from './services/toast.service';
@@ -107,6 +107,10 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   skipSubscriberOnly = false;
   hasCookies = false;
   cookieUploadInProgress = false;
+  fileUploadInProgress = false;
+  fileUploadProgress = 0;
+  fileUploadOverwrite = false;
+  lastUploadResults: UploadResult[] = [];
   themes: Theme[] = Themes;
   activeTheme: Theme | undefined;
   readonly folderTypeahead = viewChild<NgbTypeahead>('folderTypeahead');
@@ -160,6 +164,8 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   faChevronRight = faChevronRight;
   faChevronDown = faChevronDown;
   faUpload = faUpload;
+  faFolderOpen = faFolderOpen;
+  faPhotoFilm = faPhotoFilm;
   constructor() {
     // The page opens ready for a pasted URL. This waits for the first render
     // to finish: moving focus inside change detection confuses its bookkeeping.
@@ -270,6 +276,52 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   showAdvanced() {
     return this.downloads.configuration['CUSTOM_DIRS'];
+  }
+
+  uploadEnabled() {
+    return this.downloads.configuration['UPLOAD_ENABLED'] !== false;
+  }
+
+  onMediaFilesSelect(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    if (!files.length || this.fileUploadInProgress) return;
+    this.fileUploadInProgress = true;
+    this.fileUploadProgress = 0;
+    this.lastUploadResults = [];
+    this.cdr.markForCheck();
+    this.downloads.uploadFiles(files, this.fileUploadOverwrite).subscribe({
+      next: (event) => {
+        if (event.type === HttpEventType.UploadProgress && event.total) {
+          this.fileUploadProgress = Math.round((100 * event.loaded) / event.total);
+          this.cdr.markForCheck();
+        } else if (event.type === HttpEventType.Response) {
+          const body = event.body;
+          const results = body?.results ?? [];
+          this.lastUploadResults = results.filter(r => r.status !== 'skipped');
+          const saved = results.filter(r => r.status === 'ok').length;
+          const sorted = results.filter(r => r.status === 'ok' && r.sorted).length;
+          const exists = results.filter(r => r.status === 'exists').length;
+          const failed = results.filter(r => r.status === 'error').length;
+          const parts = [`Uploaded ${saved} ${saved === 1 ? 'file' : 'files'} (${sorted} sorted by creator/ID)`];
+          if (exists) parts.push(`${exists} already present`);
+          if (failed) parts.push(`${failed} failed`);
+          if (failed || (exists && !saved)) {
+            this.toasts.error(parts.join(', '));
+          } else {
+            this.toasts.success(parts.join(', '));
+          }
+          this.fileUploadInProgress = false;
+          this.cdr.markForCheck();
+        }
+      },
+      error: (err) => {
+        this.fileUploadInProgress = false;
+        this.toasts.error(`Upload failed: ${this.formatErrorMessage(err?.error ?? err?.message)}`);
+        this.cdr.markForCheck();
+      },
+    });
   }
 
   allowYtdlOptionsOverrides() {

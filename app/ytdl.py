@@ -23,6 +23,7 @@ from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.utils import STR_FORMAT_RE_TMPL, STR_FORMAT_TYPES
 import bg_tasks
 from dl_formats import get_format, get_opts, merge_ytdl_option_layers
+import tags as tags_mod
 from download_options import DownloadOptions
 import format_catalog
 from music_metadata import MusicMetadataPreProcessor
@@ -580,6 +581,9 @@ class DownloadQueueNotifier:
     async def cleared(self, id):
         raise NotImplementedError
 
+    async def tags_updated(self, items):
+        """*items* is a list of {"id", "tags"} for done downloads."""
+
 # What a stored DownloadInfo gets for a field it does not carry: records
 # written before the field existed, and the progress fields a compact record
 # leaves out. Adding a field to DownloadInfo means adding its default here.
@@ -599,6 +603,7 @@ _DOWNLOAD_INFO_DEFAULTS: dict[str, Any] = {
     "entry": None,
     "subtitle_files": [],
     "chapter_files": [],
+    "tags": [],
     "clip_start": None,
     "clip_end": None,
     "live_status": None,
@@ -709,6 +714,9 @@ class DownloadInfo:
         self.live_status = live_status
         self.live_release_timestamp = live_release_timestamp
         self.subtitle_files = []
+        # User tags; the <stem>.tags.json sidecar beside the file is the
+        # source of truth, this is the copy the UI list shows.
+        self.tags = []
         self.duration = None
         self.set_duration(entry.get("duration") if isinstance(entry, dict) else None)
 
@@ -829,6 +837,7 @@ _PERSISTED_DOWNLOAD_FIELDS = (
     "size",
     "duration",
     "chapter_files",
+    "tags",
 )
 
 
@@ -880,6 +889,59 @@ def _download_info_from_record(record: dict[str, Any]) -> DownloadInfo:
     info.__setstate__({key: from_json_compatible(value) for key, value in record.items()})
     return info
 
+# SIDECAR_METADATA entries and the yt-dlp option each one turns on.
+SIDECAR_OPTION_KEYS = {
+    'infojson': 'writeinfojson',
+    'thumbnail': 'writethumbnail',
+    'description': 'writedescription',
+    'comments': 'getcomments',
+}
+# Suffixes (after the media file's stem) of the sidecars yt-dlp writes, so a
+# delete can take them along with the media file.
+_SIDECAR_SUFFIXES = ('.tags.json', '.info.json', '.description', '.webp', '.jpg', '.jpeg', '.png')
+
+
+def _apply_sidecar_options(opts: dict, sidecars, download_type: str) -> None:
+    """Turn on the configured sidecars unless the user's options set them.
+
+    Applied after get_opts(): an explicit writethumbnail key in the user's
+    options switches off MeTube's audio tagging chain, so it must not be
+    injected before. Thumbnail-only and captions-only downloads have no media
+    file for a sidecar to sit beside, so they are left as they are.
+    """
+    if download_type in ('thumbnail', 'captions'):
+        return
+    for name in sidecars or ():
+        key = SIDECAR_OPTION_KEYS.get(name)
+        if key:
+            opts.setdefault(key, True)
+    if opts.get('getcomments'):
+        # Comments are only kept in the .info.json.
+        opts.setdefault('writeinfojson', True)
+
+
+def _sidecar_paths(media_path: str) -> list[str]:
+    """Sidecar files of *media_path* that exist and that no other media file
+    with the same stem (an audio and a video copy of one ID) still needs."""
+    directory, name = os.path.split(media_path)
+    stem = name.rsplit('.', 1)[0] if '.' in name else name
+    if not stem:
+        return []
+    candidates = {os.path.join(directory, stem + suffix) for suffix in _SIDECAR_SUFFIXES}
+    try:
+        siblings = os.listdir(directory or '.')
+    except OSError:
+        return []
+    for sibling in siblings:
+        full = os.path.join(directory, sibling)
+        if full == media_path or full in candidates:
+            continue
+        if sibling.startswith(stem + '.') and not sibling.endswith(('.vtt', '.srt', '.ass', '.lrc', '.ttml', '.part')):
+            # Another media file shares the ID: keep the shared sidecars.
+            return []
+    return [c for c in candidates if os.path.isfile(c)]
+
+
 class Download:
     manager = None
 
@@ -889,7 +951,7 @@ class Download:
             cls.manager.shutdown()
             cls.manager = None
 
-    def __init__(self, download_dir, temp_dir, output_template, output_template_chapter, quality, format, ytdl_opts, info, allow_private=False, state_dir=None):
+    def __init__(self, download_dir, temp_dir, output_template, output_template_chapter, quality, format, ytdl_opts, info, allow_private=False, state_dir=None, sidecars=()):
         self._init_state(info)
         self.download_dir = download_dir
         self.temp_dir = temp_dir
@@ -913,6 +975,7 @@ class Download:
             subtitle_mode=getattr(info, 'subtitle_mode', 'prefer_manual'),
             audio_tags=getattr(info, 'audio_tags', 'with_cover'),
         )
+        _apply_sidecar_options(self.ytdl_opts, sidecars, getattr(info, 'download_type', 'video'))
         if "impersonate" in self.ytdl_opts:
             self.ytdl_opts["impersonate"] = yt_dlp.networking.impersonate.ImpersonateTarget.from_str(self.ytdl_opts["impersonate"])
 
@@ -1797,6 +1860,11 @@ class DownloadQueue:
             if download.canceled:
                 bg_tasks.create_task(self.notifier.canceled(download.info.url), name="notify_canceled")
             else:
+                # A tags sidecar may already be there (an earlier upload or
+                # download of the same ID): show those tags straight away.
+                media = self.media_path(download.info)
+                if media:
+                    download.info.tags = tags_mod.read_tags(media)
                 await self.done.put(download)
                 bg_tasks.create_task(self.notifier.completed(download.info), name="notify_completed")
                 clear_after = self.config.CLEAR_COMPLETED_AFTER
@@ -1933,7 +2001,7 @@ class DownloadQueue:
         if playlist_item_limit > 0:
             log.info(f'playlist limit is set. Processing only first {playlist_item_limit} entries')
             ytdl_options['playlistend'] = playlist_item_limit
-        download = Download(dldirectory, self.__temp_dir_for(dldirectory), output, output_chapter, dl.quality, dl.format, ytdl_options, dl, allow_private=self.config.ALLOW_PRIVATE_ADDRESSES, state_dir=self.config.STATE_DIR)
+        download = Download(dldirectory, self.__temp_dir_for(dldirectory), output, output_chapter, dl.quality, dl.format, ytdl_options, dl, allow_private=self.config.ALLOW_PRIVATE_ADDRESSES, state_dir=self.config.STATE_DIR, sidecars=getattr(self.config, 'SIDECAR_METADATA', ()))
         is_upcoming = (
             getattr(dl, 'live_status', None) == 'is_upcoming'
             or getattr(dl, 'status', None) == 'scheduled'
@@ -2287,6 +2355,63 @@ class DownloadQueue:
                 await self.notifier.canceled(id)
         return {'status': 'ok'}
 
+    def media_path(self, info) -> str | None:
+        """Absolute path of a finished download's file, kept inside its folder."""
+        filename = getattr(info, 'filename', None)
+        if not filename or getattr(info, 'status', None) != 'finished':
+            return None
+        dldirectory, error = self.__calc_download_path(info.download_type, info.folder)
+        if error is not None or not dldirectory:
+            return None
+        real_base = os.path.realpath(dldirectory)
+        full = os.path.realpath(os.path.join(dldirectory, filename))
+        if not _is_within_directory(real_base, full) or full == real_base:
+            return None
+        return full
+
+    def get_tags(self, ids):
+        """Tags of done downloads, re-read from their sidecars."""
+        out = []
+        for id in ids:
+            if not self.done.exists(id):
+                out.append({'id': id, 'status': 'error', 'msg': 'unknown download'})
+                continue
+            info = self.done.get(id).info
+            media = self.media_path(info)
+            if media is None:
+                out.append({'id': id, 'status': 'error', 'msg': 'download has no file'})
+                continue
+            info.tags = tags_mod.read_tags(media)
+            sidecar = os.path.join(os.path.dirname(info.filename), os.path.basename(tags_mod.sidecar_path(media)))
+            out.append({'id': id, 'status': 'ok', 'path': info.filename, 'sidecar': sidecar, 'tags': info.tags})
+        return out
+
+    async def set_tags(self, ids, tags, mode='set'):
+        """Change the tags of done downloads; writes each sidecar."""
+        results, changed = [], []
+        for id in ids:
+            if not self.done.exists(id):
+                results.append({'id': id, 'status': 'error', 'msg': 'unknown download'})
+                continue
+            dl = self.done.get(id)
+            media = self.media_path(dl.info)
+            if media is None or not os.path.exists(media):
+                results.append({'id': id, 'status': 'error', 'msg': 'download has no file'})
+                continue
+            new_tags = tags_mod.apply_mode(tags_mod.read_tags(media), tags, mode)
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, tags_mod.write_tags, media, new_tags)
+            except OSError as exc:
+                results.append({'id': id, 'status': 'error', 'msg': f'could not write tags: {exc.strerror or exc}'})
+                continue
+            dl.info.tags = new_tags
+            await self.done.put(dl)
+            results.append({'id': id, 'status': 'ok', 'tags': new_tags})
+            changed.append({'id': id, 'tags': new_tags})
+        if changed:
+            await self.notifier.tags_updated(changed)
+        return results
+
     async def clear(self, ids, delete_files=False):
         # 'ask' only deletes files on an explicit user choice passed in via
         # delete_files; auto-clear and retry call clear() with no kwarg, so in
@@ -2315,6 +2440,10 @@ class DownloadQueue:
                         if isinstance(extra, dict) and extra.get('filename'):
                             rel_names.append(extra['filename'])
                     real_base_directory = os.path.realpath(dldirectory)
+                    if getattr(dl.info, 'filename', None):
+                        primary = os.path.join(dldirectory, dl.info.filename)
+                        rel_names.extend(
+                            os.path.relpath(p, dldirectory) for p in _sidecar_paths(primary))
                     for rel_name in rel_names:
                         full_path = os.path.realpath(os.path.join(dldirectory, rel_name))
                         if not _is_within_directory(real_base_directory, full_path):

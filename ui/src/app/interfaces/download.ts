@@ -35,4 +35,5 @@ export interface Download {
   error?: string;
   deleting?: boolean;
   chapter_files?: { filename: string, size: number }[];
+  tags?: string[];
 }

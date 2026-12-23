@@ -20,10 +20,13 @@ import {
   faShareNodes,
   faSortAmountDown,
   faSortAmountUp,
+  faTag,
+  faTags,
   faTimesCircle,
   faTrashAlt,
 } from '@fortawesome/free-solid-svg-icons';
-import { NgbTooltip } from '@ng-bootstrap/ng-bootstrap';
+import { NgbModal, NgbTooltip } from '@ng-bootstrap/ng-bootstrap';
+import { TagEditorComponent, TagEditorResult } from './tag-editor.component';
 import { Observable, from, merge, mergeMap, tap } from 'rxjs';
 import { actionError } from '../action-result';
 import {
@@ -66,6 +69,7 @@ export class CompletedSectionComponent {
   private settings = inject(SettingsStore);
   private cdr = inject(ChangeDetectorRef);
   private destroyRef = inject(DestroyRef);
+  private modal = inject(NgbModal);
 
   collapsed = this.settings.get('metube_completed_collapsed') === 'true';
   sortAscending = this.settings.get('metube_sort_ascending') === 'true';
@@ -93,6 +97,8 @@ export class CompletedSectionComponent {
   readonly faSortAmountUp = faSortAmountUp;
   readonly faTimesCircle = faTimesCircle;
   readonly faTrashAlt = faTrashAlt;
+  readonly faTag = faTag;
+  readonly faTags = faTags;
 
   constructor() {
     this.refresh();
@@ -122,6 +128,53 @@ export class CompletedSectionComponent {
 
   selectionChanged(checked: number) {
     this.selectedCount = checked;
+  }
+
+  /** Every tag used in the list, most used first, for the editor's suggestions. */
+  private knownTags(): string[] {
+    const counts = new Map<string, number>();
+    this.downloads.done.forEach(dl => (dl.tags ?? []).forEach(t => counts.set(t, (counts.get(t) ?? 0) + 1)));
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(e => e[0]);
+  }
+
+  private openTagEditor(init: Partial<TagEditorComponent>): Promise<TagEditorResult | undefined> {
+    const ref = this.modal.open(TagEditorComponent, { size: 'md' });
+    Object.assign(ref.componentInstance, { knownTags: this.knownTags(), ...init });
+    return ref.result.then(r => r as TagEditorResult, () => undefined);
+  }
+
+  private saveTags(ids: string[], result: TagEditorResult) {
+    this.downloads.setTags(ids, result.tags, result.mode).subscribe(res => {
+      if (!res || res.status === 'error') {
+        this.toasts.error(`Saving tags failed: ${res?.msg ?? 'unknown error'}`);
+        return;
+      }
+      const results: { status: string; msg?: string }[] = 'results' in res ? res.results ?? [] : [];
+      const failed = results.filter(r => r.status !== 'ok');
+      if (failed.length) {
+        this.toasts.error(`Tags not saved for ${failed.length} ${failed.length === 1 ? 'item' : 'items'}: ${failed[0].msg}`);
+      } else if (ids.length > 1) {
+        this.toasts.success(`Tags updated on ${ids.length} items`);
+      }
+    });
+  }
+
+  async editTags(id: string, download: Download) {
+    const result = await this.openTagEditor({
+      bulk: false, title: download.title, sourceUrl: download.url, tags: [...(download.tags ?? [])],
+    });
+    if (result) this.saveTags([id], result);
+  }
+
+  async editSelectedTags() {
+    const ids: string[] = [];
+    this.downloads.done.forEach((dl, key) => { if (dl.checked && dl.status === 'finished' && dl.filename) ids.push(key); });
+    if (!ids.length) {
+      this.toasts.error('None of the selected items has a file to tag.');
+      return;
+    }
+    const result = await this.openTagEditor({ bulk: true, count: ids.length, tags: [] });
+    if (result) this.saveTags(ids, result);
   }
 
   formatQualityLabel(download: Download): string {

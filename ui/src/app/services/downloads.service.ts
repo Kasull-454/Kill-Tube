@@ -1,5 +1,5 @@
 import { inject, Injectable } from '@angular/core';
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpEvent } from '@angular/common/http';
 import { Observable, of, Subject } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { MeTubeSocket } from './metube-socket.service';
@@ -51,6 +51,22 @@ export interface BrowseEntry {
 export interface BrowseResult extends Status {
   title?: string;
   entries?: BrowseEntry[];
+}
+
+export interface UploadResult {
+  source: string;
+  destination?: string;
+  sorted?: boolean;
+  status: 'ok' | 'exists' | 'skipped' | 'error';
+  msg?: string;
+  size?: number;
+}
+
+export interface UploadResponse {
+  status: 'ok' | 'partial' | 'error';
+  saved?: number;
+  msg?: string;
+  results?: UploadResult[];
 }
 
 @Injectable({
@@ -110,6 +126,24 @@ export class DownloadsService {
       this.queue.set(data.url, data);
       this.updated.next();
     });
+    this.socket.fromEvent('tags_updated')
+    .pipe(takeUntilDestroyed())
+    .subscribe((strdata: string) => {
+      const items: { id: string; tags: string[] }[] = JSON.parse(strdata);
+      let changed = false;
+      for (const item of items) {
+        const dl = this.done.get(item.id);
+        if (dl) {
+          // A new object, so OnPush rows that track by reference re-render.
+          this.done.set(item.id, { ...dl, tags: item.tags });
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.doneChanged.next();
+      }
+    });
+
     this.socket.fromEvent('completed')
     .pipe(takeUntilDestroyed())
     .subscribe((strdata: string) => {
@@ -281,6 +315,33 @@ export class DownloadsService {
     return this.http.post<{ status: string; msg?: string }>('upload-cookies', formData).pipe(
       catchError(this.handleHTTPError)
     );
+  }
+
+  /**
+   * Upload files (or a whole folder) to the server, which sorts names like
+   * "<creator>.<ID>.<ext>" into "<creator>/<ID>.<ext>". Each file is preceded
+   * by a "path" field carrying its relative path inside a picked folder.
+   */
+  uploadFiles(files: File[], overwrite = false): Observable<HttpEvent<UploadResponse>> {
+    const formData = new FormData();
+    if (overwrite) {
+      formData.append('overwrite', 'true');
+    }
+    for (const file of files) {
+      formData.append('path', file.webkitRelativePath || file.name);
+      formData.append('files', file, file.name);
+    }
+    return this.http.post<UploadResponse>('upload', formData, {
+      reportProgress: true,
+      observe: 'events',
+    });
+  }
+
+  /** Change the tags of done downloads (keyed by their URL id). */
+  setTags(ids: string[], tags: string[], mode: 'set' | 'add' | 'remove' = 'set') {
+    return this.http.post<{ status: string; msg?: string; results?: { id?: string; status: string; msg?: string; tags?: string[] }[] }>(
+      'tags', { ids, tags, mode }
+    ).pipe(catchError(this.handleHTTPError));
   }
 
   deleteCookies() {
