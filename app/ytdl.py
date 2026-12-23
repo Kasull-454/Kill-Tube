@@ -24,6 +24,7 @@ from yt_dlp.utils import STR_FORMAT_RE_TMPL, STR_FORMAT_TYPES
 import bg_tasks
 from dl_formats import get_format, get_opts, merge_ytdl_option_layers
 import tags as tags_mod
+import library as library_mod
 from download_options import DownloadOptions
 import format_catalog
 from music_metadata import MusicMetadataPreProcessor
@@ -583,6 +584,9 @@ class DownloadQueueNotifier:
 
     async def tags_updated(self, items):
         """*items* is a list of {"id", "tags"} for done downloads."""
+
+    async def library_indexed(self, summary):
+        """A library scan changed the completed list; *summary* is its result."""
 
 # What a stored DownloadInfo gets for a field it does not carry: records
 # written before the field existed, and the progress fields a compact record
@@ -1582,6 +1586,26 @@ class PersistentQueue:
                     self.dict[key] = old
                 raise
 
+    async def put_many(self, values):
+        """Store many entries with a single state write (a library scan adds
+        thousands; one fsync each would take minutes)."""
+        values = list(values)
+        if not values:
+            return
+        async with self._lock:
+            old = {v.info.url: self.dict.get(v.info.url) for v in values}
+            for v in values:
+                self.dict[v.info.url] = v
+            try:
+                await self._save_dict_async()
+            except Exception:
+                for key, value in old.items():
+                    if value is None:
+                        self.dict.pop(key, None)
+                    else:
+                        self.dict[key] = value
+                raise
+
     async def delete(self, key):
         async with self._lock:
             if key in self.dict:
@@ -1630,6 +1654,7 @@ class DownloadQueue:
         self._scheduled_probe_failures: dict[str, int] = {}
         self._live_monitor_task: Optional[asyncio.Task] = None
         self._live_monitor_wakeup = asyncio.Event()
+        self._library_lock = asyncio.Lock()
 
     def cancel_add(self):
         self._add_generation += 1
@@ -2411,6 +2436,114 @@ class DownloadQueue:
         if changed:
             await self.notifier.tags_updated(changed)
         return results
+
+    async def index_library(self, rename=False, dry_run=False):
+        """Add the videos already in DOWNLOAD_DIR to the completed list.
+
+        With *rename*, each video and its sidecars are first moved to where
+        OUTPUT_TEMPLATE puts them. *dry_run* only reports what would happen.
+        """
+        if self._library_lock.locked():
+            return {'status': 'error', 'msg': 'a library scan is already running'}
+        async with self._library_lock:
+            if rename and not dry_run and self.active_downloads:
+                return {'status': 'error', 'msg': 'downloads are running: rename the library when they have finished'}
+            root = self.config.DOWNLOAD_DIR
+            real_root = os.path.realpath(root)
+            exclude = [self.config.STATE_DIR]
+            if os.path.realpath(self.config.TEMP_DIR) != real_root:
+                exclude.append(self.config.TEMP_DIR)
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(None, lambda: library_mod.scan(
+                root, template=self.config.OUTPUT_TEMPLATE if rename else None,
+                ytdl_params=self.config.YTDL_OPTIONS, exclude_dirs=exclude))
+            if dry_run:
+                return {
+                    'status': 'ok', 'dry_run': True, 'videos': len(result.videos),
+                    'moves': [
+                        {'from': os.path.relpath(v.old_path, real_root), 'to': os.path.relpath(v.path, real_root)}
+                        for v in result.videos if v.moves
+                    ],
+                    'problems': result.problems,
+                }
+            await loop.run_in_executor(None, library_mod.apply, result, root)
+            summary = await self._record_library(result, real_root)
+            summary['problems'] = result.problems
+            if summary['added'] or summary['updated']:
+                await self.notifier.library_indexed(summary)
+            log.info('Library scan: %d videos, %d added, %d updated, %d moved, %d problems',
+                     summary['videos'], summary['added'], summary['updated'], summary['moved'], len(result.problems))
+            return summary
+
+    async def _record_library(self, result, real_root):
+        """Turn a finished scan into completed-list entries."""
+        by_path = {}
+        for key, dl in self.done.items():
+            media = self.media_path(dl.info)
+            if media:
+                by_path[media] = key
+        audio_shares_root = os.path.realpath(self.config.AUDIO_DOWNLOAD_DIR) == real_root
+        changed, added, updated = [], 0, 0
+        claimed = {}  # URL -> file it was given to in this scan
+        for video in result.videos:
+            relpath = os.path.relpath(video.path, real_root)
+            if video.url in claimed:
+                # The completed list holds one entry per URL.
+                result.problems.append({'path': relpath, 'msg': f'same video as "{claimed[video.url]}", not listed'})
+                continue
+            claimed[video.url] = relpath
+            key = None
+            for path in [video.old_path, video.path]:
+                key = by_path.get(os.path.realpath(path)) or key
+            if key is None and self.done.exists(video.url):
+                existing = self.done.get(video.url).info
+                media = self.media_path(existing)
+                if media and os.path.exists(media):
+                    continue  # the same video kept elsewhere: one entry per URL
+                key = video.url
+            if key is not None:
+                dl = self.done.get(key)
+                if dl.info.folder or dl.info.download_type == 'audio':
+                    # Relative to a folder of its own: rebuild it from the base.
+                    dldirectory, _ = self.__calc_download_path(dl.info.download_type, dl.info.folder)
+                    rel = os.path.relpath(video.path, dldirectory) if dldirectory else None
+                    if not rel or rel.startswith('..'):
+                        continue
+                else:
+                    rel = relpath
+                if dl.info.filename == rel and dl.info.status == 'finished':
+                    continue
+                dl.info.filename = rel
+                dl.info.status = 'finished'
+                dl.info.tags = tags_mod.read_tags(video.path)
+                changed.append(dl)
+                updated += 1
+                continue
+            download_type = 'audio' if video.ext in library_mod.AUDIO_EXTENSIONS and audio_shares_root else 'video'
+            info = DownloadInfo(
+                id=video.video_id or os.path.basename(video.path).rsplit('.', 1)[0],
+                title=video.title, url=video.url, quality='best', download_type=download_type,
+                codec='auto', format='any', folder='', custom_name_prefix='', error=None,
+                entry=None, playlist_item_limit=0, split_by_chapters=False, chapter_template='',
+            )
+            info.status = 'finished'
+            info.filename = relpath
+            info.msg = None
+            try:
+                st = os.stat(video.path)
+                info.size = st.st_size
+                info.timestamp = st.st_mtime_ns
+            except OSError:
+                continue
+            info.duration = video.duration
+            info.tags = tags_mod.read_tags(video.path)
+            changed.append(Download.record(info))
+            added += 1
+        await self.done.put_many(changed)
+        return {
+            'status': 'ok', 'videos': len(result.videos), 'added': added, 'updated': updated,
+            'moved': sum(1 for v in result.videos if v.moves),
+        }
 
     async def clear(self, ids, delete_files=False):
         # 'ask' only deletes files on an explicit user choice passed in via

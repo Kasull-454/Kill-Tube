@@ -97,6 +97,10 @@ class Config:
         # thumbnail, description, comments (comma separated; empty disables).
         'SIDECAR_METADATA': 'infojson,thumbnail',
         'UPLOAD_ENABLED': 'true',
+        # Videos already in the download directory: "index" adds them to the
+        # completed list at startup, "rename" also moves each one (and its
+        # sidecars) to where OUTPUT_TEMPLATE puts it, "off" does nothing.
+        'LIBRARY_SCAN': 'index',
         'UPLOAD_MAX_SIZE_MB': '0',
         'DEFAULT_OPTION_PLAYLIST_ITEM_LIMIT' : '0',
         'SUBSCRIPTION_DEFAULT_CHECK_INTERVAL': '60',
@@ -268,6 +272,11 @@ class Config:
                 'valid ones are %s', unknown, ', '.join(SIDECAR_OPTION_KEYS))
             sys.exit(1)
 
+        self.LIBRARY_SCAN = self.LIBRARY_SCAN.strip().lower()
+        if self.LIBRARY_SCAN not in ('off', 'index', 'rename'):
+            log.error('Environment variable "LIBRARY_SCAN" must be one of off, index, rename')
+            sys.exit(1)
+
         self._runtime_overrides = {}
 
         success,_ = self.load_ytdl_options()
@@ -319,6 +328,7 @@ class Config:
         'ALLOW_YTDL_OPTIONS_OVERRIDES',
         'DELETE_FILE_ON_TRASHCAN',
         'UPLOAD_ENABLED',
+        'LIBRARY_SCAN',
     )
 
     def frontend_safe(self) -> dict:
@@ -819,11 +829,18 @@ class Notifier(DownloadQueueNotifier):
     async def tags_updated(self, items):
         await sio.emit('tags_updated', serializer.encode(items))
 
+    async def library_indexed(self, summary):
+        # The whole completed list may have changed: resend it.
+        await sio.emit('all', serializer.encode(dqueue.get()))
+
 dqueue = DownloadQueue(config, Notifier())
 
 
 async def _download_queue_startup(app):
     await dqueue.initialize()
+    if config.LIBRARY_SCAN != 'off':
+        bg_tasks.create_task(
+            dqueue.index_library(rename=config.LIBRARY_SCAN == 'rename'), name="library_scan")
 
 
 async def _shutdown_download_manager(app):
@@ -1408,6 +1425,27 @@ async def upload_files(request):
     wanted = sum(1 for r in results if r.get('status') != 'skipped')
     status = 'ok' if saved == wanted else 'partial'
     return web.Response(text=serializer.encode({'status': status, 'saved': saved, 'results': results}))
+
+@routes.post(config.URL_PREFIX + 'library/scan')
+async def library_scan(request):
+    """Index the videos already in the download directory.
+
+    JSON body (all optional): ``rename`` (default: LIBRARY_SCAN is "rename")
+    moves files to the OUTPUT_TEMPLATE layout; ``dry_run`` only reports.
+    """
+    try:
+        post = await request.json() if request.can_read_body else {}
+    except ValueError:
+        post = None
+    if not isinstance(post, dict):
+        return _json_response({'status': 'error', 'msg': 'Expected a JSON object'}, 400)
+    rename = post.get('rename', config.LIBRARY_SCAN == 'rename')
+    dry_run = post.get('dry_run', False)
+    if not isinstance(rename, bool) or not isinstance(dry_run, bool):
+        return _json_response({'status': 'error', 'msg': '"rename" and "dry_run" must be true or false'}, 400)
+    result = await dqueue.index_library(rename=rename, dry_run=dry_run)
+    return _json_response(result, 409 if result.get('status') == 'error' else 200)
+
 
 def _json_response(payload, status=200):
     return web.Response(status=status, text=serializer.encode(payload), content_type='application/json')

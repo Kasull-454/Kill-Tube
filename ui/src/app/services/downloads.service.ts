@@ -62,6 +62,18 @@ export interface UploadResult {
   size?: number;
 }
 
+export interface LibraryScanResult {
+  status: string;
+  msg?: string;
+  dry_run?: boolean;
+  videos?: number;
+  added?: number;
+  updated?: number;
+  moved?: number;
+  moves?: { from: string; to: string }[];
+  problems?: { path: string; msg: string }[];
+}
+
 export interface UploadResponse {
   status: 'ok' | 'partial' | 'error';
   saved?: number;
@@ -335,6 +347,12 @@ export class DownloadsService {
       reportProgress: true,
       observe: 'events',
     });
+  }
+
+  /** Index the videos already in the download folder; optionally move them
+   * to the output template layout, or only preview the moves. */
+  scanLibrary(rename: boolean, dryRun: boolean) {
+    return this.http.post<LibraryScanResult>('library/scan', { rename, dry_run: dryRun });
   }
 
   /** Change the tags of done downloads (keyed by their URL id). */

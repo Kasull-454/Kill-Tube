@@ -611,6 +611,33 @@
                   }
                 </div>
                 }
+                <div class="col-12">
+                  <div class="action-group-label help-title" ngbPopover="Add the videos already in the download folder to the Completed list. &quot;Preview renames&quot; shows where the output template would move each video and its sidecars; &quot;Apply renames&quot; moves them. Existing files are never overwritten." triggers="click" autoClose="outside" container="body">Library</div>
+                  <div class="row g-2 align-items-center">
+                    <div class="col-12 col-md-4">
+                      <button type="button" class="btn btn-secondary w-100" [disabled]="libraryScanInProgress" (click)="scanLibrary(false, false)">
+                        <fa-icon [icon]="faRotate" class="me-2" />Reindex library
+                      </button>
+                    </div>
+                    <div class="col-6 col-md-4">
+                      <button type="button" class="btn btn-secondary w-100" [disabled]="libraryScanInProgress" (click)="scanLibrary(true, true)">
+                        <fa-icon [icon]="faEye" class="me-2" />Preview renames
+                      </button>
+                    </div>
+                    <div class="col-6 col-md-4">
+                      <button type="button" class="btn btn-secondary w-100" [disabled]="libraryScanInProgress" (click)="scanLibrary(true, false)">
+                        <fa-icon [icon]="faFolderTree" class="me-2" />Apply renames
+                      </button>
+                    </div>
+                  </div>
+                  @if (!libraryScanInProgress && libraryScanLines.length) {
+                    <ul class="upload-results list-unstyled small mt-2 mb-0">
+                      @for (line of libraryScanLines; track $index) {
+                        <li [class.text-warning]="line.problem">{{ line.text }}</li>
+                      }
+                    </ul>
+                  }
+                </div>
                 <div class="col-md-8">
                   <div class="action-group-label">Bulk Actions</div>
                   <div class="row g-2">

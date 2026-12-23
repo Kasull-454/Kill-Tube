@@ -7,10 +7,10 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FontAwesomeModule } from '@fortawesome/angular-fontawesome';
 import { NgbModal, NgbModule, NgbTypeahead } from '@ng-bootstrap/ng-bootstrap';
 import { NgSelectModule } from '@ng-select/ng-select';
-import { faTrashAlt, faCheckCircle, faTimesCircle, faCheck, faDownload, faFileImport, faFileExport, faCopy, faClock, faTachometerAlt, faChevronRight, faChevronDown, faUpload, faFolderOpen, faPhotoFilm } from '@fortawesome/free-solid-svg-icons';
+import { faTrashAlt, faCheckCircle, faTimesCircle, faCheck, faDownload, faFileImport, faFileExport, faCopy, faClock, faTachometerAlt, faChevronRight, faChevronDown, faUpload, faFolderOpen, faPhotoFilm, faRotate, faEye, faFolderTree } from '@fortawesome/free-solid-svg-icons';
 import { faGithub } from '@fortawesome/free-brands-svg-icons';
 import { CookieService } from 'ngx-cookie-service';
-import { ADD_REQUEST_CONCURRENCY, AddDownloadPayload, DownloadsService, UploadResult } from './services/downloads.service';
+import { ADD_REQUEST_CONCURRENCY, AddDownloadPayload, DownloadsService, LibraryScanResult, UploadResult } from './services/downloads.service';
 import { MeTubeSocket } from './services/metube-socket.service';
 import { SubscriptionsService } from './services/subscriptions.service';
 import { ToastService } from './services/toast.service';
@@ -111,6 +111,8 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   fileUploadProgress = 0;
   fileUploadOverwrite = false;
   lastUploadResults: UploadResult[] = [];
+  libraryScanInProgress = false;
+  libraryScanLines: { text: string; problem: boolean }[] = [];
   themes: Theme[] = Themes;
   activeTheme: Theme | undefined;
   readonly folderTypeahead = viewChild<NgbTypeahead>('folderTypeahead');
@@ -165,6 +167,9 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   faChevronDown = faChevronDown;
   faUpload = faUpload;
   faFolderOpen = faFolderOpen;
+  faRotate = faRotate;
+  faEye = faEye;
+  faFolderTree = faFolderTree;
   faPhotoFilm = faPhotoFilm;
   constructor() {
     // The page opens ready for a pasted URL. This waits for the first render
@@ -276,6 +281,39 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   showAdvanced() {
     return this.downloads.configuration['CUSTOM_DIRS'];
+  }
+
+  scanLibrary(rename: boolean, dryRun: boolean) {
+    if (this.libraryScanInProgress) return;
+    if (rename && !dryRun && !confirm('Move the videos already in the library to the output template layout?')) return;
+    this.libraryScanInProgress = true;
+    this.libraryScanLines = [];
+    this.cdr.markForCheck();
+    this.downloads.scanLibrary(rename, dryRun).subscribe({
+      next: (r: LibraryScanResult) => {
+        this.libraryScanInProgress = false;
+        if (r.status !== 'ok') {
+          this.toasts.error(`Library scan failed: ${this.formatErrorMessage(r.msg)}`);
+          this.cdr.markForCheck();
+          return;
+        }
+        const problems = (r.problems ?? []).map(p => ({ text: `${p.path}: ${p.msg}`, problem: true }));
+        if (r.dry_run) {
+          const moves = r.moves ?? [];
+          this.libraryScanLines = [...moves.map(m => ({ text: `${m.from} → ${m.to}`, problem: false })), ...problems];
+          this.toasts.success(`${r.videos} videos found, ${moves.length} would be moved`);
+        } else {
+          this.libraryScanLines = problems;
+          this.toasts.success(`${r.videos} videos found: ${r.added} added, ${r.updated} updated, ${r.moved} moved`);
+        }
+        this.cdr.markForCheck();
+      },
+      error: (err) => {
+        this.libraryScanInProgress = false;
+        this.toasts.error(`Library scan failed: ${this.formatErrorMessage(err?.error?.msg ?? err?.message)}`);
+        this.cdr.markForCheck();
+      },
+    });
   }
 
   uploadEnabled() {

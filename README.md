@@ -29,6 +29,12 @@ Tutto è al servizio dei tag:
   [Sidecar metadata](#sidecar-metadata).
 - **Caricamento manuale** di file e cartelle: un file `Creatore.ID.ext` finisce da solo in
   `Creatore/ID.ext`, vedi [Manual upload](#manual-upload).
+- **Indicizzazione dei video già presenti.** All'avvio i video che sono già nella cartella dei
+  download (con il loro `.info.json`, se c'è) entrano nella lista Completed, così anche i loro tag
+  sono modificabili. Con `LIBRARY_SCAN=rename`, oppure con **Apply renames** nella pagina web,
+  ogni video e i suoi sidecar vengono spostati dove li metterebbe `OUTPUT_TEMPLATE`. Prima di
+  farlo, **Preview renames** mostra cosa verrebbe spostato. Un file esistente non viene mai
+  sovrascritto. Vedi [Library scan](#library-scan).
 
 Non c'è un'immagine Docker pubblicata: si costruisce dal sorgente, sul branch `kill-tube`.
 
@@ -214,6 +220,16 @@ environment:
 ```
 
 The [yt-dlp options guide](https://github.com/alexta69/metube/wiki/yt-dlp-options) covers presets, overrides and option files in detail, and the [YTDL_OPTIONS Cookbook](https://github.com/alexta69/metube/wiki/YTDL_OPTIONS-Cookbook) has ready-made recipes.
+
+## Library scan
+
+Videos already in `DOWNLOAD_DIR` (an older library, files copied in by hand) are added to the Completed list, so they can be tagged like any download. Metadata comes from each video's `.info.json` when there is one; otherwise the ID and title are read from the file name (`Title.ID.ext`, `Title [ID].ext` or `ID.ext`).
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `LIBRARY_SCAN` | `index` | At startup: `index` adds the videos to the Completed list, `rename` also moves each video and its sidecars (`.info.json`, thumbnail, `.tags.json`, subtitles) to the path `OUTPUT_TEMPLATE` gives it, `off` does nothing. |
+
+The same scan runs on demand from the **Library** buttons in the web UI, or with `POST /library/scan` and a JSON body `{"rename": true|false, "dry_run": true|false}`. A dry run lists the moves without touching anything. Renaming never overwrites a file (a video whose target exists stays where it is and is reported), refuses to run while downloads are active, and removes the folders it leaves empty. A second scan changes nothing.
 
 ## Guides
 
