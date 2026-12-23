@@ -76,6 +76,8 @@ services:
       - /path/to/downloads:/downloads
 ```
 
+Kill-Tube non pubblica un'immagine: il [`docker-compose.yml`](docker-compose.yml) della repo la costruisce da questo fork (`docker compose up -d --build`).
+
 Then open `http://<host>:8081` in your browser. Images are multi-arch (amd64/arm64), and also published on Docker Hub as `alexta69/metube`.
 
 ## Configuration

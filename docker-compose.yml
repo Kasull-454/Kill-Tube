@@ -1,0 +1,12 @@
+# Kill-Tube: the same base setup as MeTube's, but the image is built from
+# this fork, because Kill-Tube does not publish one to a registry.
+services:
+  kill-tube:
+    build: https://github.com/Kasull-454/Kill-Tube.git#kill-tube
+    image: kill-tube:latest
+    container_name: kill-tube
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    volumes:
+      - /path/to/downloads:/downloads
