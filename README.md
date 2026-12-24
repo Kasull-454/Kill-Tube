@@ -49,13 +49,19 @@ Altre differenze nella pagina web:
   solo per le cancellazioni senza richiesta esplicita, come quelle delle app. Non ci sono più Clear
   completed, Clear failed né il cestino su ogni riga.
 
-Non c'è un'immagine Docker pubblicata: si costruisce dal sorgente, sul branch `kill-tube`.
+L'immagine è pubblicata su GitHub Container Registry, `ghcr.io/kasull-454/kill-tube:latest`
+(solo amd64), e si aggiorna a ogni push sul branch `kill-tube`. Si usa come quella di MeTube:
+
+```bash
+docker run -d -p 8081:8081 -v /percorso/download:/downloads ghcr.io/kasull-454/kill-tube:latest
+```
+
+Oppure si costruisce dal sorgente:
 
 ```bash
 git clone -b kill-tube https://github.com/Kasull-454/Kill-Tube.git
 cd Kill-Tube
 podman build -t kill-tube .
-podman run -d -p 8081:8081 -v /percorso/download:/downloads:Z kill-tube
 ```
 
 Il resto di questo file è la documentazione di MeTube, con le sezioni sopra aggiunte.
@@ -95,7 +101,7 @@ services:
       - /path/to/downloads:/downloads
 ```
 
-Kill-Tube non pubblica un'immagine: il [`docker-compose.yml`](docker-compose.yml) della repo la costruisce da questo fork (`docker compose up -d --build`).
+L'immagine di Kill-Tube è `ghcr.io/kasull-454/kill-tube:latest`, costruita da GitHub Actions a ogni push sul branch `kill-tube`: vedi il [`docker-compose.yml`](docker-compose.yml) della repo.
 
 Then open `http://<host>:8081` in your browser. Images are multi-arch (amd64/arm64), and also published on Docker Hub as `alexta69/metube`.
 
