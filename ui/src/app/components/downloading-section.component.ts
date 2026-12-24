@@ -66,8 +66,14 @@ export class DownloadingSectionComponent implements OnDestroy {
   readonly faExternalLinkAlt = faExternalLinkAlt;
   readonly faTrashAlt = faTrashAlt;
   readonly faUpload = faUpload;
-  // Uploads from this device, above the downloads.
-  uploadRows: UploadRow[] = [];
+  // Uploads in flight on the server (from any page or the app), above the
+  // downloads.
+  uploadRows: UploadRow[] = Array.from(this.downloads.uploads.values());
+
+  /** Every byte is in: the server is writing out the last file. */
+  uploadIsSaving(upload: UploadRow): boolean {
+    return upload.percent !== null && upload.percent >= 100;
+  }
 
   constructor() {
     this.downloads.queueChanged.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {

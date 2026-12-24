@@ -1405,6 +1405,15 @@ async def upload_cookies(request):
     log.info(f'Cookies file uploaded ({size} bytes)')
     return web.Response(text=serializer.encode({'status': 'ok', 'msg': f'Cookies uploaded ({size} bytes)'}))
 
+# Uploads in flight, by id: every page shows them, whoever sends them.
+_active_uploads: dict[str, uploads.UploadProgress] = {}
+
+
+def _broadcast_upload(record: dict) -> None:
+    event = 'upload_done' if record.get('done') else 'upload_progress'
+    bg_tasks.create_task(sio.emit(event, serializer.encode(record)), name=event)
+
+
 @routes.post(config.URL_PREFIX + 'upload')
 async def upload_files(request):
     """Manual upload of files/folders, sorted into <creator>/<ID>.<ext>."""
@@ -1414,11 +1423,19 @@ async def upload_files(request):
         reader = await request.multipart()
     except (AssertionError, ValueError, KeyError):
         return web.Response(status=400, text=serializer.encode({'status': 'error', 'msg': 'Expected a multipart/form-data upload'}))
-    results = await uploads.handle_upload(
-        reader, config.DOWNLOAD_DIR,
-        state_dir=config.STATE_DIR,
-        max_size=config.UPLOAD_MAX_SIZE_MB * 1024 * 1024,
-    )
+    progress = uploads.UploadProgress(request.content_length, _broadcast_upload)
+    _active_uploads[progress.id] = progress
+    try:
+        results = await uploads.handle_upload(
+            reader, config.DOWNLOAD_DIR,
+            state_dir=config.STATE_DIR,
+            max_size=config.UPLOAD_MAX_SIZE_MB * 1024 * 1024,
+            progress=progress,
+        )
+    finally:
+        # Also when the sender goes away half way: the row must not linger.
+        _active_uploads.pop(progress.id, None)
+        progress.finish()
     if not results:
         return web.Response(status=400, text=serializer.encode({'status': 'error', 'msg': 'No files provided'}))
     saved = sum(1 for r in results if r.get('status') == 'ok')
@@ -1640,6 +1657,7 @@ async def connect(sid, environ):
     await sio.emit('subscriptions_all', serializer.encode([s.to_public_dict() for s in submgr.list_all()]), to=sid)
     await sio.emit('formats', serializer.encode(format_catalog.public_catalog()), to=sid)
     await sio.emit('configuration', serializer.encode(config.frontend_safe()), to=sid)
+    await sio.emit('uploads_all', serializer.encode([u.public() for u in _active_uploads.values()]), to=sid)
     # The slow directory / ytdl-options emits must NOT be awaited here: the
     # connect ACK is sent only when this handler returns, so awaiting them
     # would delay the handshake past the engine.io ping window. Dispatch them

@@ -33,9 +33,9 @@
                   <span class="badge bg-info text-dark"><fa-icon [icon]="faUpload" /> Upload</span>
                   <span>{{ upload.title }}</span>
                 </div>
-                <ngb-progressbar height="1.5rem" [showValue]="upload.status === 'uploading'" [striped]="upload.status === 'saving'" [animated]="upload.status === 'saving'" type="info"
-                  [value]="upload.status === 'saving' ? 100 : upload.percent" class="download-progressbar">
-                  @if (upload.status === 'saving') {
+                <ngb-progressbar height="1.5rem" [showValue]="!uploadIsSaving(upload) && upload.percent !== null" [striped]="uploadIsSaving(upload) || upload.percent === null" [animated]="uploadIsSaving(upload) || upload.percent === null" type="info"
+                  [value]="upload.percent === null || uploadIsSaving(upload) ? 100 : upload.percent" class="download-progressbar">
+                  @if (uploadIsSaving(upload)) {
                     <span>Saving on the server</span>
                   }
                 </ngb-progressbar>

@@ -1,7 +1,7 @@
 import { inject, Injectable } from '@angular/core';
-import { HttpClient, HttpErrorResponse, HttpEvent, HttpEventType } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpEvent } from '@angular/common/http';
 import { Observable, of, Subject } from 'rxjs';
-import { catchError, finalize, tap } from 'rxjs/operators';
+import { catchError } from 'rxjs/operators';
 import { MeTubeSocket } from './metube-socket.service';
 import { Download, FormatCatalog, Status, State } from '../interfaces';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -74,17 +74,19 @@ export interface LibraryScanResult {
   problems?: { path: string; msg: string }[];
 }
 
-/** A transfer from this device to the server, shown in the Downloading /
- * Uploading table while it runs. Speed is bytes per second, eta seconds. */
+/** An upload in flight, as the server reports it to every page: from
+ * this browser, another tab or the Android app. Speed is bytes per second,
+ * eta seconds; percent is null when the sender gave no length. */
 export interface UploadRow {
   id: string;
   title: string;
   files: number;
-  percent: number;
+  received: number;
+  total: number | null;
+  percent: number | null;
   speed: number | null;
   eta: number | null;
-  // 'saving' once every byte is sent and the server is placing the files.
-  status: 'uploading' | 'saving';
+  done: boolean;
 }
 
 export interface UploadResponse {
@@ -106,7 +108,6 @@ export class DownloadsService {
   queueChanged = new Subject<void>();
   uploads = new Map<string, UploadRow>();
   uploadsChanged = new Subject<void>();
-  private uploadCounter = 0;
   doneChanged = new Subject<void>();
   ytdlOptionsChanged = new Subject<Record<string, unknown>>();
   configurationChanged = new Subject<Record<string, unknown>>();
@@ -153,6 +154,27 @@ export class DownloadsService {
       data.deleting = !!dl.deleting;
       this.queue.set(data.url, data);
       this.updated.next();
+    });
+    this.socket.fromEvent('uploads_all')
+    .pipe(takeUntilDestroyed())
+    .subscribe((strdata: string) => {
+      const rows: UploadRow[] = JSON.parse(strdata);
+      this.uploads = new Map(rows.map(r => [r.id, r]));
+      this.uploadsChanged.next();
+    });
+    this.socket.fromEvent('upload_progress')
+    .pipe(takeUntilDestroyed())
+    .subscribe((strdata: string) => {
+      const row: UploadRow = JSON.parse(strdata);
+      this.uploads.set(row.id, row);
+      this.uploadsChanged.next();
+    });
+    this.socket.fromEvent('upload_done')
+    .pipe(takeUntilDestroyed())
+    .subscribe((strdata: string) => {
+      const row: UploadRow = JSON.parse(strdata);
+      this.uploads.delete(row.id);
+      this.uploadsChanged.next();
     });
     this.socket.fromEvent('tags_updated')
     .pipe(takeUntilDestroyed())
@@ -359,39 +381,10 @@ export class DownloadsService {
       formData.append('path', file.webkitRelativePath || file.name);
       formData.append('files', file, file.name);
     }
-    const row: UploadRow = {
-      id: `upload-${++this.uploadCounter}`,
-      title: files.length === 1 ? files[0].name : `${files.length} files: ${files[0].name}, …`,
-      files: files.length,
-      percent: 0,
-      speed: null,
-      eta: null,
-      status: 'uploading',
-    };
-    const started = Date.now();
-    this.uploads.set(row.id, row);
-    this.uploadsChanged.next();
     return this.http.post<UploadResponse>('upload', formData, {
       reportProgress: true,
       observe: 'events',
-    }).pipe(
-      tap((event) => {
-        if (event.type !== HttpEventType.UploadProgress || !event.total) return;
-        const seconds = (Date.now() - started) / 1000;
-        row.percent = Math.round((100 * event.loaded) / event.total);
-        row.speed = seconds > 0 ? event.loaded / seconds : null;
-        row.eta = row.speed ? (event.total - event.loaded) / row.speed : null;
-        if (event.loaded >= event.total) {
-          row.status = 'saving';
-          row.eta = null;
-        }
-        this.uploadsChanged.next();
-      }),
-      finalize(() => {
-        this.uploads.delete(row.id);
-        this.uploadsChanged.next();
-      }),
-    );
+    });
   }
 
   /** Index the videos already in the download folder; optionally move them

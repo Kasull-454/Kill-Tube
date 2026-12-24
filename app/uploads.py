@@ -163,7 +163,7 @@ class UploadTooLarge(Exception):
     pass
 
 
-async def save_field(field, target: str, *, max_size: int = 0, overwrite: bool = False) -> int:
+async def save_field(field, target: str, *, max_size: int = 0, overwrite: bool = False, on_bytes=None) -> int:
     """Stream a multipart *field* to *target* atomically. Returns the byte count.
 
     Written to a temporary sibling first and renamed into place, so a broken
@@ -179,6 +179,8 @@ async def save_field(field, target: str, *, max_size: int = 0, overwrite: bool =
                 if not chunk:
                     break
                 size += len(chunk)
+                if on_bytes is not None:
+                    on_bytes(len(chunk))
                 if max_size and size > max_size:
                     raise UploadTooLarge()
                 fh.write(chunk)
@@ -205,7 +207,7 @@ async def save_field(field, target: str, *, max_size: int = 0, overwrite: bool =
     return size
 
 
-async def handle_upload(reader, base_dir: str, *, state_dir: str | None = None, max_size: int = 0) -> list[dict]:
+async def handle_upload(reader, base_dir: str, *, state_dir: str | None = None, max_size: int = 0, progress=None) -> list[dict]:
     """Consume a multipart upload and place each file.
 
     Expected fields, in order: an optional ``overwrite`` ("true"/"false"),
@@ -232,6 +234,8 @@ async def handle_upload(reader, base_dir: str, *, state_dir: str | None = None, 
 
         source = pending_path or field.filename or ''
         pending_path = None
+        if progress is not None:
+            progress.file_started(source)
         result = {'source': source}
         results.append(result)
         if is_junk(source):
@@ -251,7 +255,8 @@ async def handle_upload(reader, base_dir: str, *, state_dir: str | None = None, 
             result.update(status='exists', msg='a file with this name already exists')
             continue
         try:
-            size = await save_field(field, target, max_size=max_size, overwrite=overwrite)
+            size = await save_field(field, target, max_size=max_size, overwrite=overwrite,
+                                    on_bytes=progress.received if progress is not None else None)
         except UploadTooLarge:
             await field.release()
             result.update(status='error', msg='file too large')
@@ -266,3 +271,64 @@ async def handle_upload(reader, base_dir: str, *, state_dir: str | None = None, 
         log.info('Uploaded "%s" -> "%s" (%d bytes)', source, destination, size)
         result.update(status='ok', size=size)
     return results
+
+
+class UploadProgress:
+    """One upload in flight, as every client sees it.
+
+    The server, not the page, keeps it: an upload from the Android app or
+    another browser tab shows up in every open page. *notify* is called
+    with the public record at most every *interval* seconds while bytes
+    arrive, and once more by :meth:`finish`.
+    """
+
+    def __init__(self, total: int | None, notify, *, interval: float = 0.5, clock=None):
+        import time
+        self._clock = clock or time.monotonic
+        self.id = secrets.token_hex(6)
+        self.total = total if total and total > 0 else None
+        self.bytes_received = 0
+        self.files = 0
+        self.first_name = ''
+        self.started = self._clock()
+        self._notify = notify
+        self._interval = interval
+        self._last = None
+        self.done = False
+
+    @property
+    def title(self) -> str:
+        name = self.first_name.replace('\\', '/').rsplit('/', 1)[-1]
+        return name if self.files <= 1 else f'{self.files} files: {name}, …'
+
+    def public(self) -> dict:
+        elapsed = max(self._clock() - self.started, 1e-6)
+        speed = self.bytes_received / elapsed if self.bytes_received else None
+        percent = min(100, int(100 * self.bytes_received / self.total)) if self.total else None
+        eta = (self.total - self.bytes_received) / speed if speed and self.total and self.bytes_received < self.total else None
+        return {
+            'id': self.id, 'title': self.title, 'files': self.files,
+            'received': self.bytes_received, 'total': self.total, 'percent': percent,
+            'speed': speed, 'eta': eta, 'done': self.done,
+        }
+
+    def file_started(self, name: str) -> None:
+        self.files += 1
+        if not self.first_name:
+            self.first_name = name
+        self._maybe_notify(force=True)
+
+    def received(self, n: int) -> None:
+        """*n* more bytes arrived (save_field calls it for each chunk)."""
+        self.bytes_received += n
+        self._maybe_notify()
+
+    def finish(self) -> None:
+        self.done = True
+        self._notify(self.public())
+
+    def _maybe_notify(self, force: bool = False) -> None:
+        now = self._clock()
+        if force or self._last is None or now - self._last >= self._interval:
+            self._last = now
+            self._notify(self.public())

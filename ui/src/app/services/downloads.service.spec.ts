@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { provideHttpClient, HttpErrorResponse, HttpEventType } from '@angular/common/http';
+import { provideHttpClient, HttpErrorResponse } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { Subject } from 'rxjs';
 import { DownloadsService, AddDownloadPayload, BrowsePayload } from './downloads.service';
@@ -477,33 +477,33 @@ describe('DownloadsService', () => {
     expect(service.customDirs['download_dir']).toEqual(['']);
   });
 
-  it('uploadFiles() shows the transfer as an upload row until it ends', () => {
-    const changes: number[] = [];
-    service.uploadsChanged.subscribe(() => changes.push(service.uploads.size));
-    const file = new File(['abcd'], 'clip.mp4');
-    service.uploadFiles([file]).subscribe();
+  it('shows the uploads the server reports, from any sender, until they end', () => {
+    let changes = 0;
+    service.uploadsChanged.subscribe(() => changes++);
+    const row = { id: 'u1', title: 'clip.mp4', files: 1, received: 50, total: 100, percent: 50, speed: 10, eta: 5, done: false };
 
-    expect(service.uploads.size).toBe(1);
-    const row = Array.from(service.uploads.values())[0];
-    expect(row.title).toBe('clip.mp4');
-    expect(row.status).toBe('uploading');
+    socket.emit('upload_progress', JSON.stringify(row));
+    expect(service.uploads.get('u1')?.percent).toBe(50);
 
-    const req = httpMock.expectOne('upload');
-    req.event({ type: HttpEventType.UploadProgress, loaded: 2, total: 4 });
-    expect(row.percent).toBe(50);
-    req.event({ type: HttpEventType.UploadProgress, loaded: 4, total: 4 });
-    expect(row.status).toBe('saving');
+    socket.emit('upload_progress', JSON.stringify({ ...row, received: 100, percent: 100 }));
+    expect(service.uploads.get('u1')?.percent).toBe(100);
 
-    req.flush({ status: 'ok', saved: 1, results: [] });
+    socket.emit('upload_done', JSON.stringify({ ...row, done: true }));
     expect(service.uploads.size).toBe(0);
-    expect(changes.at(-1)).toBe(0);
+    expect(changes).toBe(3);
   });
 
-  it('uploadFiles() removes the row when the upload fails', () => {
-    service.uploadFiles([new File(['x'], 'a.mp4'), new File(['y'], 'b.mp4')]).subscribe({ error: () => undefined });
-    expect(Array.from(service.uploads.values())[0].title).toBe('2 files: a.mp4, …');
-    httpMock.expectOne('upload').flush('nope', { status: 500, statusText: 'Server Error' });
+  it('a page that connects mid-upload gets the uploads already running', () => {
+    socket.emit('uploads_all', JSON.stringify([
+      { id: 'a', title: 'a.mp4', files: 1, received: 1, total: null, percent: null, speed: null, eta: null, done: false },
+    ]));
+    expect(Array.from(service.uploads.keys())).toEqual(['a']);
+  });
+
+  it('uploadFiles() only posts: the row comes from the server', () => {
+    service.uploadFiles([new File(['abcd'], 'clip.mp4')]).subscribe();
     expect(service.uploads.size).toBe(0);
+    httpMock.expectOne('upload').flush({ status: 'ok', saved: 1, results: [] });
   });
 
   afterEach(() => {

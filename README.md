@@ -41,9 +41,11 @@ Altre differenze nella pagina web:
 - **Nome e icona Kill-Tube**, la stessa dell'app Android: una "K" su un riquadro dall'azzurro al
   violetto.
 - **Upload local video** nella barra in alto, dal lato opposto al logo: carica i video dal
-  dispositivo nella libreria del server, come i pulsanti di caricamento in Advanced Options. Il
-  caricamento compare nella tabella **Downloading / Uploading** con percentuale, velocità e tempo
-  residuo, e a fine caricamento il video entra nella lista Completed.
+  dispositivo nella libreria del server, come i pulsanti di caricamento in Advanced Options. Ogni caricamento, da questa pagina, da un'altra scheda o
+  dall'app Android, compare in tutte le pagine aperte nella tabella **Downloading / Uploading**,
+  con percentuale, velocità e tempo residuo: il server li trasmette con gli eventi Socket.IO
+  `upload_progress`, `upload_done` e `uploads_all`. A fine caricamento il video entra nella lista
+  Completed.
 - **Lista Completed a pagine** da 10, 30 o 50 voci (la scelta viene ricordata). "Seleziona
   tutto" seleziona solo la pagina che vedi.
 - **Un solo modo per cancellare: Delete selected.** Chiede conferma e toglie le voci dalla lista

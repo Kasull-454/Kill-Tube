@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 
 import pytest
@@ -166,3 +168,58 @@ def test_sidecar_paths_spare_shared_sidecars(tmp_path):
         "ID123456789.info.json", "ID123456789.webp"]
     (tmp_path / "ID123456789.mp3").write_bytes(b"x")
     assert _sidecar_paths(str(video)) == []
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_upload_progress_reports_title_percent_speed_and_throttles():
+    clock, seen = _Clock(), []
+    p = uploads.UploadProgress(1000, seen.append, interval=0.5, clock=clock)
+    p.file_started("dir/Creator.dQw4w9WgXcQ.mp4")
+    assert seen[-1]["title"] == "Creator.dQw4w9WgXcQ.mp4" and seen[-1]["files"] == 1
+    clock.t += 1
+    p.received(250)
+    assert seen[-1]["percent"] == 25.0 and seen[-1]["speed"] == 250.0 and seen[-1]["eta"] == 3.0
+    count = len(seen)
+    clock.t += 0.1
+    p.received(250)
+    assert len(seen) == count  # throttled
+    p.file_started("second.mp4")
+    assert seen[-1]["title"] == "2 files: Creator.dQw4w9WgXcQ.mp4, …"
+    p.finish()
+    assert seen[-1]["done"] is True
+
+
+def test_upload_progress_without_a_length_has_no_percent():
+    seen = []
+    p = uploads.UploadProgress(None, seen.append)
+    p.file_started("a.mp4")
+    p.received(10)
+    assert seen[-1]["percent"] is None and seen[-1]["eta"] is None
+
+
+async def test_upload_route_broadcasts_progress_to_every_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(main.config, "DOWNLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(main.config, "STATE_DIR", str(tmp_path / ".metube"))
+    events = []
+
+    async def emit(event, data, **kwargs):
+        events.append((event, json.loads(data)))
+
+    monkeypatch.setattr(main.sio, "emit", emit)
+    app = web.Application()
+    app.router.add_post("/upload", main.upload_files)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/upload", data=_form(("Creator.dQw4w9WgXcQ.mp4", b"v" * 4096)))
+        assert resp.status == 200
+        await asyncio.sleep(0.05)
+    names = [e for e, _ in events if e.startswith("upload")]
+    assert names[0] == "upload_progress" and names[-1] == "upload_done"
+    assert events[-1][1]["title"] == "Creator.dQw4w9WgXcQ.mp4"
+    assert main._active_uploads == {}
