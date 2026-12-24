@@ -2,7 +2,7 @@
   "name": "Kill-Tube",
   "short_name": "Kill-Tube",
   "theme_color": "#212529",
-  "background_color": "#fafafa",
+  "background_color": "#181622",
   "display": "standalone",
   "scope": "./",
   "start_url": "./?utm_source=homescreen",
