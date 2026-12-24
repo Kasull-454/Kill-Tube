@@ -1,6 +1,6 @@
 <div class="metube-section-header">
   <button type="button" class="metube-section-toggle" (click)="toggleCollapsed()" [attr.aria-expanded]="!collapsed">
-    <span>Downloading</span>
+    <span>Downloading / Uploading</span>
     <fa-icon [icon]="collapsed ? faChevronRight : faChevronDown" class="metube-section-chevron" />
   </button>
 </div>
@@ -24,6 +24,29 @@
         </tr>
       </thead>
       <tbody>
+        @for (upload of uploadRows; track upload.id) {
+          <tr class="upload-row">
+            <td></td>
+            <td [title]="upload.title">
+              <div class="d-flex flex-column flex-sm-row align-items-center row-gap-2 column-gap-3">
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                  <span class="badge bg-info text-dark"><fa-icon [icon]="faUpload" /> Upload</span>
+                  <span>{{ upload.title }}</span>
+                </div>
+                <ngb-progressbar height="1.5rem" [showValue]="upload.status === 'uploading'" [striped]="upload.status === 'saving'" [animated]="upload.status === 'saving'" type="info"
+                  [value]="upload.status === 'saving' ? 100 : upload.percent" class="download-progressbar">
+                  @if (upload.status === 'saving') {
+                    <span>Saving on the server</span>
+                  }
+                </ngb-progressbar>
+              </div>
+            </td>
+            <td class="text-nowrap">{{ upload.files === 1 ? 'File' : upload.files + ' files' }}</td>
+            <td>@if (upload.speed !== null) { {{ upload.speed | speed }} }</td>
+            <td>@if (upload.eta !== null) { {{ upload.eta | eta }} }</td>
+            <td></td>
+          </tr>
+        }
         @for (download of downloads.queue | keyvalue: asIsOrder; track download.key) {
           <tr [class.disabled]='download.value.deleting'>
             <td>

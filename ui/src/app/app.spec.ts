@@ -88,6 +88,8 @@ class DownloadsServiceStub {
   configuration: Record<string, unknown> = { CUSTOM_DIRS: true, CREATE_CUSTOM_DIRS: true, ALLOW_YTDL_OPTIONS_OVERRIDES: false };
   customDirs = { download_dir: [], audio_download_dir: [] };
   queueChanged = new Subject<void>();
+  uploads = new Map();
+  uploadsChanged = new Subject<void>();
   doneChanged = new Subject<void>();
   configurationChanged = new Subject<Record<string, unknown>>();
   formats: FormatCatalog | null = testCatalog();

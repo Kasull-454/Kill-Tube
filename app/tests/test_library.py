@@ -230,6 +230,17 @@ class TestIndexLibrary:
         await dq.index_library()
         assert [k.rsplit('=', 1)[1] for k, _ in dq.done.items()] == ['AAAAAAAAAAA', VID]
 
+    async def test_wait_queues_behind_a_running_scan(self, dq, root):
+        import asyncio
+        _write(f'{root}/c/{VID}.webm')
+        async with dq._library_lock:
+            refused = await dq.index_library()
+            waiting = asyncio.ensure_future(dq.index_library(wait=True))
+            await asyncio.sleep(0.05)
+            assert not waiting.done()
+        assert refused['status'] == 'error'
+        assert (await waiting)['added'] == 1
+
     async def test_rename_waits_for_running_downloads(self, dq, root):
         dq.active_downloads.add(object())
         summary = await dq.index_library(rename=True)

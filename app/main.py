@@ -1422,6 +1422,10 @@ async def upload_files(request):
     if not results:
         return web.Response(status=400, text=serializer.encode({'status': 'error', 'msg': 'No files provided'}))
     saved = sum(1 for r in results if r.get('status') == 'ok')
+    if saved:
+        # Uploaded videos join the Completed list like downloads do.
+        bg_tasks.create_task(
+            dqueue.index_library(rename=config.LIBRARY_SCAN == 'rename', wait=True), name="upload_index")
     wanted = sum(1 for r in results if r.get('status') != 'skipped')
     status = 'ok' if saved == wanted else 'partial'
     return web.Response(text=serializer.encode({'status': status, 'saved': saved, 'results': results}))

@@ -2437,13 +2437,15 @@ class DownloadQueue:
             await self.notifier.tags_updated(changed)
         return results
 
-    async def index_library(self, rename=False, dry_run=False):
+    async def index_library(self, rename=False, dry_run=False, wait=False):
         """Add the videos already in DOWNLOAD_DIR to the completed list.
 
         With *rename*, each video and its sidecars are first moved to where
         OUTPUT_TEMPLATE puts them. *dry_run* only reports what would happen.
+        With *wait*, a scan already running is waited for instead of refused
+        (an upload must be indexed even if a scan was half way through).
         """
-        if self._library_lock.locked():
+        if self._library_lock.locked() and not wait:
             return {'status': 'error', 'msg': 'a library scan is already running'}
         async with self._library_lock:
             if rename and not dry_run and self.active_downloads:

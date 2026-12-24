@@ -17,6 +17,7 @@ import {
   faDownload,
   faExternalLinkAlt,
   faTrashAlt,
+  faUpload,
 } from '@fortawesome/free-solid-svg-icons';
 import { NgbProgressbar } from '@ng-bootstrap/ng-bootstrap';
 import { merge } from 'rxjs';
@@ -24,7 +25,7 @@ import { actionError } from '../action-result';
 import { catalogTypes, formatLabel } from '../catalog-labels';
 import { Download } from '../interfaces';
 import { EtaPipe, SpeedPipe } from '../pipes';
-import { DownloadsService } from '../services/downloads.service';
+import { DownloadsService, UploadRow } from '../services/downloads.service';
 import { SettingsStore } from '../services/settings-store.service';
 import { ToastService } from '../services/toast.service';
 import { SelectAllCheckboxComponent } from './master-checkbox.component';
@@ -64,6 +65,9 @@ export class DownloadingSectionComponent implements OnDestroy {
   readonly faDownload = faDownload;
   readonly faExternalLinkAlt = faExternalLinkAlt;
   readonly faTrashAlt = faTrashAlt;
+  readonly faUpload = faUpload;
+  // Uploads from this device, above the downloads.
+  uploadRows: UploadRow[] = [];
 
   constructor() {
     this.downloads.queueChanged.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
@@ -76,6 +80,10 @@ export class DownloadingSectionComponent implements OnDestroy {
         this.syncLiveCountdownTimer();
         this.cdr.markForCheck();
       });
+    this.downloads.uploadsChanged.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
+      this.uploadRows = Array.from(this.downloads.uploads.values());
+      this.cdr.markForCheck();
+    });
     this.syncLiveCountdownTimer();
   }
 

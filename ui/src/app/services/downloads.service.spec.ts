@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { provideHttpClient, HttpErrorResponse } from '@angular/common/http';
+import { provideHttpClient, HttpErrorResponse, HttpEventType } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { Subject } from 'rxjs';
 import { DownloadsService, AddDownloadPayload, BrowsePayload } from './downloads.service';
@@ -475,6 +475,35 @@ describe('DownloadsService', () => {
   it('socket custom_dirs updates customDirs', () => {
     socket.emit('custom_dirs', JSON.stringify({ download_dir: [''] }));
     expect(service.customDirs['download_dir']).toEqual(['']);
+  });
+
+  it('uploadFiles() shows the transfer as an upload row until it ends', () => {
+    const changes: number[] = [];
+    service.uploadsChanged.subscribe(() => changes.push(service.uploads.size));
+    const file = new File(['abcd'], 'clip.mp4');
+    service.uploadFiles([file]).subscribe();
+
+    expect(service.uploads.size).toBe(1);
+    const row = Array.from(service.uploads.values())[0];
+    expect(row.title).toBe('clip.mp4');
+    expect(row.status).toBe('uploading');
+
+    const req = httpMock.expectOne('upload');
+    req.event({ type: HttpEventType.UploadProgress, loaded: 2, total: 4 });
+    expect(row.percent).toBe(50);
+    req.event({ type: HttpEventType.UploadProgress, loaded: 4, total: 4 });
+    expect(row.status).toBe('saving');
+
+    req.flush({ status: 'ok', saved: 1, results: [] });
+    expect(service.uploads.size).toBe(0);
+    expect(changes.at(-1)).toBe(0);
+  });
+
+  it('uploadFiles() removes the row when the upload fails', () => {
+    service.uploadFiles([new File(['x'], 'a.mp4'), new File(['y'], 'b.mp4')]).subscribe({ error: () => undefined });
+    expect(Array.from(service.uploads.values())[0].title).toBe('2 files: a.mp4, …');
+    httpMock.expectOne('upload').flush('nope', { status: 500, statusText: 'Server Error' });
+    expect(service.uploads.size).toBe(0);
   });
 
   afterEach(() => {
