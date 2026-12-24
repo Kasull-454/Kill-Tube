@@ -36,6 +36,19 @@ Tutto è al servizio dei tag:
   farlo, **Preview renames** mostra cosa verrebbe spostato. Un file esistente non viene mai
   sovrascritto. Vedi [Library scan](#library-scan).
 
+Altre differenze nella pagina web:
+
+- **Nome e icona Kill-Tube**, la stessa dell'app Android: una "K" su un riquadro dall'azzurro al
+  violetto.
+- **Upload local video** nella barra in alto, dal lato opposto al logo: carica i video dal
+  dispositivo nella libreria del server, come i pulsanti di caricamento in Advanced Options.
+- **Lista Completed a pagine** da 10, 30 o 50 voci (la scelta viene ricordata). "Seleziona
+  tutto" seleziona solo la pagina che vedi.
+- **Un solo modo per cancellare: Delete selected.** Chiede conferma e toglie le voci dalla lista
+  *e i loro file dal server* (con i sidecar), qualunque sia `DELETE_FILE_ON_TRASHCAN`, che vale
+  solo per le cancellazioni senza richiesta esplicita, come quelle delle app. Non ci sono più Clear
+  completed, Clear failed né il cestino su ogni riga.
+
 Non c'è un'immagine Docker pubblicata: si costruisce dal sorgente, sul branch `kill-tube`.
 
 ```bash

@@ -7,9 +7,7 @@
 @if (!collapsed) {
   <div class="px-2 py-3 border-bottom">
     <button type="button" class="btn btn-link text-decoration-none px-0 me-4" (click)="toggleSortOrder()" ngbTooltip="{{ sortAscending ? 'Oldest first' : 'Newest first' }}"><fa-icon [icon]="sortAscending ? faSortAmountUp : faSortAmountDown" />&nbsp; {{ sortAscending ? 'Oldest first' : 'Newest first' }}</button>
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="selectedCount === 0" (click)="delSelectedDownloads()"><fa-icon [icon]="faTrashAlt" />&nbsp; Clear selected</button>
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasCompletedDone" (click)="clearCompletedDownloads()"><fa-icon [icon]="faCheckCircle" />&nbsp; Clear completed</button>
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasFailedDone" (click)="clearFailedDownloads()"><fa-icon [icon]="faTimesCircle" />&nbsp; Clear failed</button>
+    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="selectedCount === 0" (click)="delSelectedDownloads()"><fa-icon [icon]="faTrashAlt" />&nbsp; Delete selected</button>
     <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasFailedDone" (click)="retryFailedDownloads()"><fa-icon [icon]="faRedoAlt" />&nbsp; Retry failed</button>
     <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="selectedCount === 0" (click)="downloadSelectedFiles()"><fa-icon [icon]="faDownload" />&nbsp; Download Selected</button>
     <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="selectedCount === 0" (click)="editSelectedTags()"><fa-icon [icon]="faTags" />&nbsp; Edit tags</button>
@@ -19,7 +17,7 @@
       <thead>
         <tr>
           <th scope="col" style="width: 1rem;">
-            <app-select-all-checkbox #doneMasterCheckboxRef [id]="'done'" [list]="downloads.done" [orderedIds]="cachedSortedDoneIds" (changed)="selectionChanged($event)" />
+            <app-select-all-checkbox #doneMasterCheckboxRef [id]="'done'" [list]="pageItems" [orderedIds]="pageIds" (changed)="selectionChanged($event)" />
           </th>
           <th scope="col">Video</th>
           <th scope="col">Type</th>
@@ -33,7 +31,7 @@
         </tr>
       </thead>
       <tbody>
-        @for (entry of cachedSortedDone; track entry[0]) {
+        @for (entry of pageEntries; track entry[0]) {
           <tr [class.disabled]='entry[1].deleting'>
             <td>
               <app-item-checkbox [id]="entry[0]" [master]="doneMasterCheckboxRef" [checkable]="entry[1]" />
@@ -144,7 +142,6 @@
                 } @else {
                   <a href="{{entry[1].url}}" target="_blank" rel="noopener" class="btn btn-link" ngbTooltip="Open source page" [attr.aria-label]="'Open source URL for ' + entry[1].title"><fa-icon [icon]="faExternalLinkAlt" /></a>
                 }
-                <button type="button" class="btn btn-link" [attr.aria-label]="'Delete completed item ' + entry[1].title" (click)="delDownload(entry[0])"><fa-icon [icon]="faTrashAlt" /></button>
               </div>
             </td>
           </tr>
@@ -182,5 +179,25 @@
     }
       </tbody>
     </table>
+  </div>
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 px-2 py-2">
+    <div class="d-flex align-items-center gap-2">
+      <label class="small text-muted text-nowrap" for="done-page-size">Per page</label>
+      <select id="done-page-size" class="form-select form-select-sm w-auto" [value]="pageSize" (change)="setPageSize($any($event.target).value)">
+        @for (size of pageSizes; track size) {
+          <option [value]="size" [selected]="size === pageSize">{{ size }}</option>
+        }
+      </select>
+    </div>
+    @if (cachedSortedDone.length > 0) {
+      <div class="d-flex align-items-center gap-2">
+        <span class="small text-muted text-nowrap">{{ pageStart + 1 }}–{{ pageEnd }} of {{ cachedSortedDone.length }}</span>
+        <button type="button" class="btn btn-sm btn-outline-secondary" [disabled]="page === 0" (click)="goToPage(0)" aria-label="First page"><fa-icon [icon]="faAnglesLeft" /></button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" [disabled]="page === 0" (click)="goToPage(page - 1)" aria-label="Previous page"><fa-icon [icon]="faChevronLeft" /></button>
+        <span class="small text-nowrap">Page {{ page + 1 }} / {{ pageCount }}</span>
+        <button type="button" class="btn btn-sm btn-outline-secondary" [disabled]="page >= pageCount - 1" (click)="goToPage(page + 1)" aria-label="Next page"><fa-icon [icon]="faChevronRight" /></button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" [disabled]="page >= pageCount - 1" (click)="goToPage(pageCount - 1)" aria-label="Last page"><fa-icon [icon]="faAnglesRight" /></button>
+      </div>
+    }
   </div>
 }

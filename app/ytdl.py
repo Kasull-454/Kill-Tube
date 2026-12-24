@@ -2540,17 +2540,23 @@ class DownloadQueue:
             changed.append(Download.record(info))
             added += 1
         await self.done.put_many(changed)
+        if added:
+            # Order by date, the order a restart loads them in, so an old video
+            # just indexed does not show up as the newest download.
+            self.done.dict = OrderedDict(sorted(self.done.dict.items(), key=lambda kv: kv[1].info.timestamp))
         return {
             'status': 'ok', 'videos': len(result.videos), 'added': added, 'updated': updated,
             'moved': sum(1 for v in result.videos if v.moves),
         }
 
     async def clear(self, ids, delete_files=False):
-        # 'ask' only deletes files on an explicit user choice passed in via
-        # delete_files; auto-clear and retry call clear() with no kwarg, so in
-        # 'ask' mode those paths keep the files (there's nobody to ask).
+        # An explicit delete_files=True (Kill-Tube's "Delete selected") always
+        # deletes the files, whatever DELETE_FILE_ON_TRASHCAN says: that
+        # setting only decides what a delete without the flag does. Auto-clear
+        # and retry call clear() with no kwarg, so they keep the files unless
+        # the setting is 'true'.
         mode = self.config.DELETE_FILE_ON_TRASHCAN
-        should_delete = mode == 'true' or (mode == 'ask' and delete_files)
+        should_delete = mode == 'true' or delete_files is True
         for id in ids:
             if not self.done.exists(id):
                 log.warning(f'requested delete for non-existent download {id}')

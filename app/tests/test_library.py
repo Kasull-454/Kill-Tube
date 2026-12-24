@@ -222,6 +222,14 @@ class TestIndexLibrary:
         assert dq.done.get(f'https://www.youtube.com/watch?v={VID}').info.filename == f'a/{VID}.webm'
         assert 'same video' in summary['problems'][0]['msg']
 
+    async def test_indexed_videos_take_their_place_by_date(self, dq, root):
+        _write(f'{root}/c/new.{VID}.webm')
+        os.utime(f'{root}/c/new.{VID}.webm', (2_000_000_000, 2_000_000_000))
+        _write(f'{root}/c/old.AAAAAAAAAAA.webm')
+        os.utime(f'{root}/c/old.AAAAAAAAAAA.webm', (1_000_000_000, 1_000_000_000))
+        await dq.index_library()
+        assert [k.rsplit('=', 1)[1] for k, _ in dq.done.items()] == ['AAAAAAAAAAA', VID]
+
     async def test_rename_waits_for_running_downloads(self, dq, root):
         dq.active_downloads.add(object())
         summary = await dq.index_library(rename=True)

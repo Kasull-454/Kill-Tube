@@ -2332,7 +2332,8 @@ async def test_clear_skips_deletion_outside_download_directory(dq_env):
     "mode, delete_files, expect_deleted",
     [
         ("false", False, False),
-        ("false", True, False),
+        # Kill-Tube: an explicit delete_files deletes even with "false".
+        ("false", True, True),
         ("true", False, True),
         ("true", True, True),
         ("ask", False, False),

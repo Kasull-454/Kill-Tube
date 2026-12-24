@@ -293,22 +293,18 @@ describe('App', () => {
     expect(child(restored, DownloadingSectionComponent).collapsed).toBe(true);
   });
 
-  it('enables Clear completed and Clear/Retry failed from the done list', () => {
+  it('enables Retry failed from the done list', () => {
     const fixture = TestBed.createComponent(App);
     fixture.detectChanges();
     const app = child(fixture, CompletedSectionComponent);
-    expect(app.hasCompletedDone).toBe(false);
     expect(app.hasFailedDone).toBe(false);
 
     downloads.done.set('a', { url: 'a', status: 'finished' } as Download);
     downloads.doneChanged.next();
-    expect(app.hasCompletedDone).toBe(true);
     expect(app.hasFailedDone).toBe(false);
 
     downloads.done.set('b', { url: 'b', status: 'error' } as Download);
-    downloads.done.delete('a');
     downloads.doneChanged.next();
-    expect(app.hasCompletedDone).toBe(false);
     expect(app.hasFailedDone).toBe(true);
   });
 
@@ -683,7 +679,7 @@ describe('App', () => {
     await new Promise((resolve) => setTimeout(resolve));
     const root = fixture.nativeElement as HTMLElement;
     const clearSelected = () =>
-      Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('Clear selected'))!;
+      Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('Delete selected'))!;
     expect(clearSelected().disabled).toBe(true);
 
     root.querySelector<HTMLInputElement>('app-completed-section tbody input[type=checkbox]')!.click();
@@ -1218,257 +1214,112 @@ describe('App', () => {
     });
   });
 
-  // Issue #1012: in ask mode (DELETE_FILE_ON_TRASHCAN='ask') the server only
-  // deletes a completed download's file when told to, so the UI must ask the
-  // user whether to keep or delete it before removing the list entry.
-  describe('Clear failed asks first (#1094)', () => {
-    const failed = (url: string) => ({
-      id: url, title: url, url, quality: 'best', format: 'any', folder: '', custom_name_prefix: '',
-      playlist_item_limit: 0, status: 'error', msg: 'boom', percent: 0, speed: 0, eta: 0,
-      filename: '', checked: false,
-    }) as Download;
+  describe('Kill-Tube: Delete selected removes the files too', () => {
+    const doneEntry = (url: string, over: Partial<Download> = {}): Download => ({
+      id: url, title: url, url, download_type: 'video', quality: 'best', format: 'any', folder: '',
+      custom_name_prefix: '', playlist_item_limit: 0, status: 'finished', msg: '', percent: 100,
+      speed: 0, eta: 0, filename: `${url}.mp4`, checked: false, ...over,
+    } as Download);
 
-    it('clears nothing when cancelled', async () => {
-      downloads.done.set('u1', failed('u1'));
-      const app = child(TestBed.createComponent(App), CompletedSectionComponent);
-      vi.spyOn(TestBed.inject(ToastService), 'confirm').mockResolvedValue(false);
-      const delSpy = vi.spyOn(downloads, 'delById');
-
-      await app.clearFailedDownloads();
-
-      expect(delSpy).not.toHaveBeenCalled();
-    });
-
-    it('clears every failed row, and only those, when confirmed', async () => {
-      downloads.done.set('u1', failed('u1'));
-      downloads.done.set('u2', failed('u2'));
-      downloads.done.set('ok', { ...failed('ok'), status: 'finished' });
+    it('asks first and sends delete_files=true for the ticked rows only', async () => {
+      downloads.done.set('u1', doneEntry('u1', { checked: true }));
+      downloads.done.set('u2', doneEntry('u2'));
+      downloads.done.set('u3', doneEntry('u3', { checked: true }));
       const app = child(TestBed.createComponent(App), CompletedSectionComponent);
       const confirmSpy = vi.spyOn(TestBed.inject(ToastService), 'confirm').mockResolvedValue(true);
       const delSpy = vi.spyOn(downloads, 'delById');
 
-      await app.clearFailedDownloads();
+      await app.delSelectedDownloads();
 
-      expect(confirmSpy).toHaveBeenCalledWith(
-        'Clear 2 failed downloads? Their URLs are not kept anywhere else, so retrying later means finding them again.',
-        'Clear',
-        'Cancel',
-      );
-      expect(delSpy).toHaveBeenCalledWith('done', ['u1', 'u2'], undefined);
+      expect(confirmSpy.mock.calls[0][0]).toContain('2 items');
+      expect(confirmSpy.mock.calls[0][0]).toContain('from the server');
+      expect(delSpy).toHaveBeenCalledWith('done', ['u1', 'u3'], true);
     });
 
-    it('words the question for a single row', async () => {
-      downloads.done.set('u1', failed('u1'));
+    it('deletes nothing when cancelled', async () => {
+      downloads.done.set('u1', doneEntry('u1', { checked: true }));
       const app = child(TestBed.createComponent(App), CompletedSectionComponent);
-      const confirmSpy = vi.spyOn(TestBed.inject(ToastService), 'confirm').mockResolvedValue(false);
-
-      await app.clearFailedDownloads();
-
-      expect(confirmSpy.mock.calls[0][0]).toMatch(/^Clear the failed download\? Its URL is not kept/);
-    });
-
-    it('asks nothing when there is nothing to clear', async () => {
-      const app = child(TestBed.createComponent(App), CompletedSectionComponent);
-      const confirmSpy = vi.spyOn(TestBed.inject(ToastService), 'confirm');
-
-      await app.clearFailedDownloads();
-
-      expect(confirmSpy).not.toHaveBeenCalled();
-    });
-
-    it('leaves Clear completed unprompted', async () => {
-      downloads.done.set('ok', { ...failed('ok'), status: 'finished' });
-      const app = child(TestBed.createComponent(App), CompletedSectionComponent);
-      const confirmSpy = vi.spyOn(TestBed.inject(ToastService), 'confirm');
+      vi.spyOn(TestBed.inject(ToastService), 'confirm').mockResolvedValue(false);
       const delSpy = vi.spyOn(downloads, 'delById');
 
-      await app.clearCompletedDownloads();
-
-      expect(confirmSpy).not.toHaveBeenCalled();
-      expect(delSpy).toHaveBeenCalledWith('done', ['ok'], undefined);
-    });
-  });
-
-  describe('delete confirmation in ask mode (#1012)', () => {
-    const doneEntry = (over: Partial<Download>): Download => ({
-      id: 'vid1',
-      title: 'Test Video',
-      url: 'u1',
-      download_type: 'video',
-      quality: 'best',
-      format: 'any',
-      folder: '',
-      custom_name_prefix: '',
-      playlist_item_limit: 0,
-      status: 'finished',
-      msg: '',
-      percent: 100,
-      speed: 0,
-      eta: 0,
-      filename: 'video.mp4',
-      checked: false,
-      ...over,
-    } as Download);
-
-    it('prompts and forwards "Delete files" (true) to delById', async () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'ask';
-      downloads.done.set('u1', doneEntry({ url: 'u1' }));
-      const fixture = TestBed.createComponent(App);
-      const app = child(fixture, CompletedSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      const chooseSpy = vi.spyOn(toasts, 'choose').mockResolvedValue(true);
-      const delSpy = vi.spyOn(downloads, 'delById');
-
-      await app.delDownload('u1');
-
-      expect(chooseSpy).toHaveBeenCalledTimes(1);
-      expect(delSpy).toHaveBeenCalledWith('done', ['u1'], true);
-    });
-
-    it('prompts and forwards "Remove from list" (false) to delById', async () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'ask';
-      downloads.done.set('u1', doneEntry({ url: 'u1' }));
-      const fixture = TestBed.createComponent(App);
-      const app = child(fixture, CompletedSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      vi.spyOn(toasts, 'choose').mockResolvedValue(false);
-      const delSpy = vi.spyOn(downloads, 'delById');
-
-      await app.delDownload('u1');
-
-      expect(delSpy).toHaveBeenCalledWith('done', ['u1'], false);
-    });
-
-    it('does not call delById when the prompt is cancelled', async () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'ask';
-      downloads.done.set('u1', doneEntry({ url: 'u1' }));
-      const fixture = TestBed.createComponent(App);
-      const app = child(fixture, CompletedSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      vi.spyOn(toasts, 'choose').mockResolvedValue(null);
-      const delSpy = vi.spyOn(downloads, 'delById');
-
-      await app.delDownload('u1');
+      await app.delSelectedDownloads();
 
       expect(delSpy).not.toHaveBeenCalled();
     });
 
-    it('does not prompt when DELETE_FILE_ON_TRASHCAN is "true"', async () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'true';
-      downloads.done.set('u1', doneEntry({ url: 'u1' }));
+    it('offers no Clear completed, Clear failed or per-row delete', async () => {
+      downloads.done.set('u1', doneEntry('u1'));
       const fixture = TestBed.createComponent(App);
-      const app = child(fixture, CompletedSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      const chooseSpy = vi.spyOn(toasts, 'choose');
-      const delSpy = vi.spyOn(downloads, 'delById');
-
-      await app.delDownload('u1');
-
-      expect(chooseSpy).not.toHaveBeenCalled();
-      expect(delSpy).toHaveBeenCalledWith('done', ['u1'], undefined);
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve));
+      const root = fixture.nativeElement as HTMLElement;
+      const labels = Array.from(root.querySelectorAll('app-completed-section button')).map((b) => b.textContent ?? '');
+      expect(labels.some((l) => l.includes('Clear completed') || l.includes('Clear failed'))).toBe(false);
+      expect(root.querySelector('app-completed-section tbody [aria-label^="Delete completed item"]')).toBeNull();
     });
 
-    it('does not prompt when DELETE_FILE_ON_TRASHCAN is "false"', async () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'false';
-      downloads.done.set('u1', doneEntry({ url: 'u1' }));
-      const fixture = TestBed.createComponent(App);
-      const app = child(fixture, CompletedSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      const chooseSpy = vi.spyOn(toasts, 'choose');
-      const delSpy = vi.spyOn(downloads, 'delById');
-
-      await app.delDownload('u1');
-
-      expect(chooseSpy).not.toHaveBeenCalled();
-      expect(delSpy).toHaveBeenCalledWith('done', ['u1'], undefined);
-    });
-
-    it('does not prompt for entries with nothing on disk (e.g. clearFailedDownloads)', async () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'ask';
-      downloads.done.set('u1', doneEntry({ url: 'u1', status: 'error', filename: '' }));
-      const fixture = TestBed.createComponent(App);
-      const app = child(fixture, CompletedSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      // Clear failed's own confirmation (#1094), answered yes.
-      const confirmSpy = vi.spyOn(toasts, 'confirm').mockResolvedValue(true);
-      const chooseSpy = vi.spyOn(toasts, 'choose');
-      const delSpy = vi.spyOn(downloads, 'delById');
-
-      await app.clearFailedDownloads();
-
-      expect(confirmSpy).toHaveBeenCalledTimes(1);
-      expect(chooseSpy).not.toHaveBeenCalled();
-      expect(delSpy).toHaveBeenCalledWith('done', ['u1'], false);
-    });
-
-    it('prompts when a failed chapter-split download left chapter files behind', async () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'ask';
-      downloads.done.set('u1', doneEntry({
-        url: 'u1',
-        status: 'error',
-        filename: '',
-        chapter_files: [{ filename: 'ch1.mp4', size: 1 }],
-      }));
-      const fixture = TestBed.createComponent(App);
-      const app = child(fixture, CompletedSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      const confirmSpy = vi.spyOn(toasts, 'confirm');
-      const chooseSpy = vi.spyOn(toasts, 'choose').mockResolvedValue(true);
-      const delSpy = vi.spyOn(downloads, 'delById');
-
-      await app.clearFailedDownloads();
-
-      // The file prompt has Cancel, so it is the only question asked.
-      expect(confirmSpy).not.toHaveBeenCalled();
-      expect(chooseSpy).toHaveBeenCalledTimes(1);
-      expect(delSpy).toHaveBeenCalledWith('done', ['u1'], true);
-    });
-
-    it('does not prompt for queue deletions', async () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'ask';
-      downloads.queue.set('u1', doneEntry({ url: 'u1', status: 'downloading' }));
+    it('does not prompt for queue deletions', () => {
+      downloads.queue.set('u1', doneEntry('u1', { status: 'downloading' }));
       const downloading = child(TestBed.createComponent(App), DownloadingSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      const chooseSpy = vi.spyOn(toasts, 'choose');
+      const confirmSpy = vi.spyOn(TestBed.inject(ToastService), 'confirm');
       const delSpy = vi.spyOn(downloads, 'delById');
 
       downloading.delDownload('u1');
 
-      expect(chooseSpy).not.toHaveBeenCalled();
+      expect(confirmSpy).not.toHaveBeenCalled();
       expect(delSpy).toHaveBeenCalledWith('queue', ['u1']);
     });
 
-    it('retryDownload does not prompt even in ask mode, and sends no flag', () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'ask';
-      const fixture = TestBed.createComponent(App);
-      const app = child(fixture, CompletedSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      const chooseSpy = vi.spyOn(toasts, 'choose');
+    it('retryDownload does not prompt, and sends no flag', () => {
+      const app = child(TestBed.createComponent(App), CompletedSectionComponent);
+      const confirmSpy = vi.spyOn(TestBed.inject(ToastService), 'confirm');
       const delSpy = vi.spyOn(downloads, 'delById');
-      const download = doneEntry({ url: 'u1', status: 'error' });
 
-      app.retryDownload('u1', download);
+      app.retryDownload('u1', doneEntry('u1', { status: 'error' }));
 
-      expect(chooseSpy).not.toHaveBeenCalled();
+      expect(confirmSpy).not.toHaveBeenCalled();
       expect(delSpy).toHaveBeenCalledWith('done', ['u1']);
     });
+  });
 
-    it('prompts once with a count for multiple completed entries', async () => {
-      downloads.configuration['DELETE_FILE_ON_TRASHCAN'] = 'ask';
-      downloads.done.set('u1', doneEntry({ url: 'u1' }));
-      downloads.done.set('u2', doneEntry({ url: 'u2', title: 'Second video' }));
-      const fixture = TestBed.createComponent(App);
-      const app = child(fixture, CompletedSectionComponent);
-      const toasts = TestBed.inject(ToastService);
-      const chooseSpy = vi.spyOn(toasts, 'choose').mockResolvedValue(true);
-      const delSpy = vi.spyOn(downloads, 'delById');
+  describe('Kill-Tube: the Completed list is paged', () => {
+    const fill = (n: number) => {
+      for (let i = 0; i < n; i++) {
+        downloads.done.set(`u${i}`, { url: `u${i}`, title: `T${i}`, status: 'finished', checked: false } as Download);
+      }
+    };
 
-      await app.clearCompletedDownloads();
+    it('shows 30 rows by default, newest first, and pages through the rest', () => {
+      fill(65);
+      const app = child(TestBed.createComponent(App), CompletedSectionComponent);
+      expect(app.pageSize).toBe(30);
+      expect(app.pageCount).toBe(3);
+      expect(app.pageEntries.length).toBe(30);
+      expect(app.pageEntries[0][0]).toBe('u64');
+      app.goToPage(2);
+      expect(app.pageEntries.map(([k]) => k)).toEqual(['u4', 'u3', 'u2', 'u1', 'u0']);
+    });
 
-      expect(chooseSpy).toHaveBeenCalledTimes(1);
-      expect(chooseSpy.mock.calls[0][0]).toContain('2 items');
-      expect(delSpy).toHaveBeenCalledTimes(1);
-      expect(delSpy).toHaveBeenCalledWith('done', ['u1', 'u2'], true);
+    it('remembers the page size and only offers 10, 30 and 50', () => {
+      fill(25);
+      const app = child(TestBed.createComponent(App), CompletedSectionComponent);
+      app.setPageSize('10');
+      expect(app.pageEntries.length).toBe(10);
+      app.setPageSize('20');
+      expect(app.pageSize).toBe(10);
+      const again = child(TestBed.createComponent(App), CompletedSectionComponent);
+      expect(again.pageSize).toBe(10);
+    });
+
+    it('select-all reaches only the rows on screen, and changing page clears it', () => {
+      fill(15);
+      const app = child(TestBed.createComponent(App), CompletedSectionComponent);
+      app.setPageSize(10);
+      expect(app.pageItems.size).toBe(10);
+      app.pageItems.forEach((dl) => { dl.checked = true; });
+      app.goToPage(1);
+      expect(Array.from(downloads.done.values()).some((dl) => dl.checked)).toBe(false);
+      expect(app.selectedCount).toBe(0);
     });
   });
 

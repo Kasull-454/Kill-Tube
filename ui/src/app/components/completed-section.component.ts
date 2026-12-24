@@ -10,8 +10,11 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FontAwesomeModule } from '@fortawesome/angular-fontawesome';
 import {
+  faAnglesLeft,
+  faAnglesRight,
   faCheckCircle,
   faChevronDown,
+  faChevronLeft,
   faChevronRight,
   faCopy,
   faDownload,
@@ -45,8 +48,10 @@ import { ItemCheckboxComponent } from './slave-checkbox.component';
 
 /**
  * The Completed section: finished and failed downloads, with their file
- * links, retry, share, error details and the clear/delete actions (which ask
- * about files on disk when DELETE_FILE_ON_TRASHCAN is 'ask').
+ * links, retry, share, error details, tags, and "Delete selected", which
+ * removes the selected entries and their files from the server. The list is
+ * shown a page at a time (10, 30 or 50 rows, remembered).
+
  */
 @Component({
   selector: 'app-completed-section',
@@ -74,9 +79,16 @@ export class CompletedSectionComponent {
   collapsed = this.settings.get('metube_completed_collapsed') === 'true';
   sortAscending = this.settings.get('metube_sort_ascending') === 'true';
   selectedCount = 0;
-  // Clear completed / Clear failed / Retry failed act on exactly these rows.
-  hasCompletedDone = false;
+  // Retry failed acts on exactly these rows.
   hasFailedDone = false;
+  readonly pageSizes = [10, 30, 50];
+  pageSize = this.readPageSize();
+  page = 0;
+  // The rows on the current page, and the same as a map: select-all only
+  // reaches what is on screen, so it can never select the whole library.
+  pageEntries: [string, Download][] = [];
+  pageIds: string[] = [];
+  pageItems = new Map<string, Download>();
   expandedErrors = new Set<string>();
   cachedSortedDone: [string, Download][] = [];
   // The done ids in rendered order, so a shift-click range follows the sort
@@ -88,6 +100,9 @@ export class CompletedSectionComponent {
   readonly faCheckCircle = faCheckCircle;
   readonly faChevronDown = faChevronDown;
   readonly faChevronRight = faChevronRight;
+  readonly faChevronLeft = faChevronLeft;
+  readonly faAnglesLeft = faAnglesLeft;
+  readonly faAnglesRight = faAnglesRight;
   readonly faCopy = faCopy;
   readonly faDownload = faDownload;
   readonly faExternalLinkAlt = faExternalLinkAlt;
@@ -116,14 +131,55 @@ export class CompletedSectionComponent {
 
   private refresh() {
     this.rebuildSortedDone();
-    let completed = false;
     let failed = false;
     this.downloads.done.forEach((download) => {
-      completed ||= download.status === 'finished';
       failed ||= download.status === 'error';
     });
-    this.hasCompletedDone = completed;
     this.hasFailedDone = failed;
+  }
+
+  private readPageSize(): number {
+    const stored = Number(this.settings.get('killtube_done_page_size'));
+    return this.pageSizes.includes(stored) ? stored : 30;
+  }
+
+  get pageCount(): number {
+    return Math.max(1, Math.ceil(this.cachedSortedDone.length / this.pageSize));
+  }
+
+  get pageStart(): number {
+    return this.page * this.pageSize;
+  }
+
+  get pageEnd(): number {
+    return Math.min(this.pageStart + this.pageSize, this.cachedSortedDone.length);
+  }
+
+  setPageSize(value: string | number) {
+    const size = Number(value);
+    if (!this.pageSizes.includes(size) || size === this.pageSize) return;
+    // Keep the first row on screen in view.
+    const first = this.pageStart;
+    this.pageSize = size;
+    this.settings.set('killtube_done_page_size', String(size));
+    this.goToPage(Math.floor(first / size));
+  }
+
+  goToPage(page: number) {
+    // A selection never spans pages: what is ticked is what is on screen.
+    this.downloads.done.forEach((dl) => { dl.checked = false; });
+    this.page = page;
+    this.rebuildPage();
+    this.masterCheckbox()?.selectionChanged();
+    this.selectedCount = 0;
+    this.cdr.markForCheck();
+  }
+
+  private rebuildPage() {
+    this.page = Math.min(Math.max(this.page, 0), this.pageCount - 1);
+    this.pageEntries = this.cachedSortedDone.slice(this.pageStart, this.pageEnd);
+    this.pageIds = this.pageEntries.map(([key]) => key);
+    this.pageItems = new Map(this.pageEntries);
   }
 
   selectionChanged(checked: number) {
@@ -216,88 +272,28 @@ export class CompletedSectionComponent {
     );
   }
 
-  // In ask mode (DELETE_FILE_ON_TRASHCAN='ask'), completed entries may still have
-  // a file on disk, so the user is asked whether to keep or delete it before the
-  // list entry is removed. Returns undefined when no prompt is needed (send no
-  // flag), false/true for the user's choice, or null when the user cancelled.
-  private asksBeforeDeletingFiles(ids: string[]): boolean {
-    return this.downloads.configuration['DELETE_FILE_ON_TRASHCAN'] === 'ask' &&
-      ids.some((id) => {
-        const dl = this.downloads.done.get(id);
-        return !!dl?.filename || !!dl?.chapter_files?.length;
-      });
-  }
-
-  private async confirmFileDeletion(ids: string[]): Promise<boolean | null | undefined> {
-    if (
-      this.downloads.configuration['DELETE_FILE_ON_TRASHCAN'] !== 'ask' ||
-      ids.length === 0
-    ) {
-      return undefined;
-    }
-    if (!this.asksBeforeDeletingFiles(ids)) {
-      return false;
-    }
-    const message = ids.length === 1
-      ? `Remove "${this.downloads.done.get(ids[0])?.title ?? ids[0]}" from the list? You can also delete its file from disk.`
-      : `Remove ${ids.length} items from the list? You can also delete their files from disk.`;
-    return await this.toasts.choose<boolean | null>(message, [
-      { label: 'Cancel', value: null },
-      { label: 'Remove from list', value: false },
-      { label: 'Delete files', value: true, primary: true },
-    ]);
-  }
-
-  // ids are collected before the prompt is shown: the user's choice applies to
-  // that snapshot, so entries that finish (or otherwise change) while the
-  // prompt is open must not get swept into the delete along with it.
-  private async removeDownloads(ids: string[], errorMsg: string) {
-    const deleteFiles = await this.confirmFileDeletion(ids);
-    if (deleteFiles === null) {
-      return;
-    }
-    this.downloads.delById('done', ids, deleteFiles).subscribe((res) => this.report(res, errorMsg));
-    this.cdr.markForCheck();
-  }
-
-  async delDownload(id: string) {
-    await this.removeDownloads([id], 'Delete failed');
-  }
-
+  // ids are collected before the prompt is shown: the answer applies to that
+  // snapshot, so entries that change while the prompt is open are not swept
+  // into the delete along with it.
   async delSelectedDownloads() {
     const ids: string[] = [];
     this.downloads.done.forEach((dl: Download, key: string) => { if (dl.checked) ids.push(key); });
-    await this.removeDownloads(ids, 'Delete failed');
-  }
-
-  async clearCompletedDownloads() {
-    const ids: string[] = [];
-    this.downloads.done.forEach((dl, key) => { if (dl.status === 'finished') ids.push(key); });
-    await this.removeDownloads(ids, 'Clear completed failed');
-  }
-
-  // A failed row holds the only copy of its URL, and Clear failed sits next to
-  // Retry failed, so it asks first (#1094). When ask mode is about to prompt
-  // for leftover files anyway, that prompt (which has Cancel) is the question.
-  async clearFailedDownloads() {
-    const ids: string[] = [];
-    this.downloads.done.forEach((dl, key) => { if (dl.status === 'error') ids.push(key); });
     if (ids.length === 0) {
       return;
     }
-    if (!this.asksBeforeDeletingFiles(ids)) {
-      const count = ids.length === 1 ? 'the failed download' : `${ids.length} failed downloads`;
-      const confirmed = await this.toasts.confirm(
-        `Clear ${count}? ${ids.length === 1 ? 'Its URL is' : 'Their URLs are'} not kept anywhere else, ` +
-        'so retrying later means finding them again.',
-        'Clear',
-        'Cancel',
-      );
-      if (!confirmed) {
-        return;
-      }
+    const what = ids.length === 1
+      ? `"${this.downloads.done.get(ids[0])?.title ?? ids[0]}"`
+      : `${ids.length} items`;
+    const confirmed = await this.toasts.confirm(
+      `Delete ${what} from the list and ${ids.length === 1 ? 'its file' : 'their files'} from the server? This cannot be undone.`,
+      'Delete',
+      'Cancel',
+    );
+    if (!confirmed) {
+      return;
     }
-    await this.removeDownloads(ids, 'Clear failed downloads failed');
+    this.downloads.delById('done', ids, true).subscribe((res) => this.report(res, 'Delete failed'));
+    this.cdr.markForCheck();
   }
 
   // Each retry is a full yt-dlp extraction on the server, so a long failed
@@ -483,6 +479,7 @@ export class CompletedSectionComponent {
 
   toggleSortOrder() {
     this.sortAscending = !this.sortAscending;
+    this.page = 0;
     this.settings.set('metube_sort_ascending', this.sortAscending ? 'true' : 'false');
     this.rebuildSortedDone();
   }
@@ -502,6 +499,7 @@ export class CompletedSectionComponent {
     }
     this.cachedSortedDone = result;
     this.cachedSortedDoneIds = result.map(([key]) => key);
+    this.rebuildPage();
   }
 
   toggleErrorDetail(id: string) {
